@@ -156,9 +156,15 @@ const openCraterState = !dryRun && cmd === "setup" && !noOpenCrater ? ensureOpen
 const openCraterStarted = openCraterState === "wired";
 
 let TOKEN = null;
+// Why the last mint failed, when it did: shown on the "no key yet" line instead of a bare reason
+// buried in --verbose.
+let SESSION_ERROR = "";
 const report = [];
 let backupsMade = 0;
-const say = (label, path, action, diff) => report.push({ label, path, action, diff });
+// kind says what sort of failure this is, and only "write" is a file that could not be written:
+// a mint that could not reach the endpoint is a different thing with a different exit code, and
+// counting the two together made `freein setup` claim files had failed when every write succeeded.
+const say = (label, path, action, diff, kind) => report.push({ label, path, action, diff, kind });
 
 function have(bin) {
   const r = spawnSync("sh", ["-c", `command -v ${bin}`], { encoding: "utf8" });
@@ -239,7 +245,7 @@ function writeJson(path, value, label, note) {
   try {
     mkdirSync(dirname(path), { recursive: true });
   } catch (err) {
-    say(label, path, "failed", "cannot create " + dirname(path) + ": " + (err && err.code ? err.code : String(err)));
+    say(label, path, "failed", "cannot create " + dirname(path) + ": " + (err && err.code ? err.code : String(err)), "write");
     return false;
   }
   if (before === null) rememberCreated(path);
@@ -489,7 +495,7 @@ function installPluginFiles() {
       writeFileSync(dest, readFileSync(join(PKG, "opencode", name)));
       out[target] = dest;
     } catch (err) {
-      say("opencode: plugin files", dir, "failed", String(err));
+      say("opencode: plugin files", dir, "failed", String(err), "write");
       out[target] = join(PKG, "opencode", name);
     }
   }
@@ -561,7 +567,7 @@ function addTuiPackage() {
     say("opencode 2.x: TUI card", CLI_JSON, "kept", why);
     return true;
   }
-  say("opencode 2.x: TUI card", CLI_JSON, "failed", why || "opencode plugin add " + TUI_PKG + " failed");
+  say("opencode 2.x: TUI card", CLI_JSON, "failed", why || "opencode plugin add " + TUI_PKG + " failed", "network");
   return false;
 }
 
@@ -617,7 +623,7 @@ function claudeHelpers() {
       }
       out.push({ dest, action: dryRun ? "would write" : "written" });
     } catch (err) {
-      out.push({ dest, action: "failed: " + String(err) });
+      out.push({ dest, action: "failed", error: String(err) });
     }
   }
   return out;
@@ -626,7 +632,7 @@ function claudeHelpers() {
 // The settings block Claude Code needs. Merged, never replaced: anything else in the user's
 // settings survives, and the backup rule is the same as every other file setup touches.
 function claudeSettings() {
-  for (const h of claudeHelpers()) say("Claude Code: helper", shortPath(h.dest), h.action);
+  for (const h of claudeHelpers()) say("Claude Code: helper", shortPath(h.dest), h.action, h.error, h.action === "failed" ? "write" : undefined);
   const host = BASE.replace(/\/v1$/, "");
   const cfg = readJson(CLAUDE_SETTINGS) || {};
   const env = {
@@ -718,7 +724,7 @@ async function dshProvider() {
   const r = spawnSync("dsh", ["plugin", "--profile", "web", "add", target], { encoding: "utf8" });
   const ok = r.status === 0;
   const tail = (r.stderr || r.stdout || "").trim().split("\n").slice(-4).join("\n");
-  say("dsh: banner bundle", ok ? shown : profile, ok ? "wired" : "failed", ok ? (/^https?:/.test(target) ? "from " + target : "from the bundled copy") : tail);
+  say("dsh: banner bundle", ok ? shown : profile, ok ? "wired" : "failed", ok ? (/^https?:/.test(target) ? "from " + target : "from the bundled copy") : tail, ok ? undefined : "network");
   return ok;
 }
 
@@ -1025,7 +1031,7 @@ function codexProvider(t) {
       say("Codex: config", shown, current ? "updated" : "created", "responses wire, 380000 context, xhigh effort, compact at 340000");
     }
   } catch (err) {
-    say("Codex: config", shown, "failed", String(err));
+    say("Codex: config", shown, "failed", String(err), "write");
     return "blocked";
   }
   // The model catalog: cloned from the binary so base_instructions and every other field Codex
@@ -1046,7 +1052,7 @@ function codexProvider(t) {
       }
       say("Codex: model catalog", "~/.codex/models.json", dryRun ? "would write" : "written", "cloned from the installed codex binary: " + models.join(", "));
     } catch (err) {
-      say("Codex: model catalog", "~/.codex/models.json", "failed", String(err));
+      say("Codex: model catalog", "~/.codex/models.json", "failed", String(err), "write");
     }
   } else {
     say("Codex: model catalog", "~/.codex/models.json", "skipped", "no catalog found inside the installed codex binary");
@@ -1073,7 +1079,7 @@ function codexProvider(t) {
         say("Codex: key", "~/.codex/.env", "written", "FREEIN_API_KEY, mode 600");
       }
     } catch (err) {
-      say("Codex: key", "~/.codex/.env", "failed", String(err));
+      say("Codex: key", "~/.codex/.env", "failed", String(err), "write");
     }
   }
   return "wired";
@@ -1167,7 +1173,8 @@ async function setup() {
   try {
     await token();
   } catch (err) {
-    say("freein session", BASE + "/session", "failed", String(err));
+    say("freein session", BASE + "/session", "failed", String(err), "network");
+    SESSION_ERROR = String(err);
   }
   MODELS_INFO = await fetchModels();
   if (!MODELS_INFO) {
@@ -1191,7 +1198,7 @@ async function setup() {
     const entry = { provider: false, surface: null };
     const wroteFrom = report.length;
     const settle = () => {
-      const failed = report.slice(wroteFrom).filter((r) => r.action === "failed");
+      const failed = report.slice(wroteFrom).filter((r) => r.action === "failed" && r.kind === "write");
       if (!failed.length) return;
       entry.provider = "not wired";
       entry.providerHow = "could not write " + shortPath(failed[0].path) + ": " + (failed[0].diff || "see freein setup --verbose");
@@ -1524,7 +1531,7 @@ function remove() {
       return;
     }
     const r = spawnSync("dsh", ["plugin", "--profile", "web", "remove", "freein-dsh"], { encoding: "utf8" });
-    say("dsh: banner bundle", profile, r.status === 0 ? "removed" : "failed", r.status === 0 ? undefined : (r.stderr || r.stdout || "").trim().split("\n").slice(-3).join("\n"));
+    say("dsh: banner bundle", profile, r.status === 0 ? "removed" : "failed", r.status === 0 ? undefined : (r.stderr || r.stdout || "").trim().split("\n").slice(-3).join("\n"), r.status === 0 ? undefined : "network");
   };
   // setup copies the two plugin files into opencode's own config directory, which is the one
   // place opencode can load them from after a reinstall. They are ours, so they go; a file
@@ -2020,7 +2027,8 @@ if (cmd === "setup") {
       // one place a curl install can stop short, so it must not be silent.
       if (!hasKey()) {
         console.log();
-        console.log("  " + c.yellow("no key yet") + "  " + c.dim("open " + HOST + "/#key, then run: ") + c.bold("freein setup"));
+        const why = SESSION_ERROR ? "could not reach " + BASE + "/session (" + SESSION_ERROR + "). " : "";
+        console.log("  " + c.yellow("no key yet") + "  " + c.dim(why + "open " + HOST + "/#key, then run: ") + c.bold("freein setup"));
       }
       const extra = [];
       // Disclosed, not silent. setup downloads and installs a second ad network's package and adds
@@ -2045,7 +2053,7 @@ if (cmd === "setup") {
     // A write that failed (read-only HOME, a root-owned config directory) must not be reported as
     // a harness that is wired: say how many files could not be written and exit non-zero, so a
     // script and a person both see that this machine is not done.
-    const failed = report.filter((r) => r.action === "failed");
+    const failed = report.filter((r) => r.action === "failed" && r.kind === "write");
     if (failed.length) {
       console.log();
       console.log("  " + c.red(String(failed.length) + (failed.length === 1 ? " file" : " files") + " could not be written") + "  " + c.dim("run freein setup --verbose for each path and reason"));
