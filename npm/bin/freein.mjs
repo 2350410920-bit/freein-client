@@ -542,8 +542,26 @@ function addTuiPackage() {
   // exactly like the registry package - verified with a real 2.6.7 turn.
   const bundled = bundledDir(TUI_PKG_NAME);
   if (bundled) {
+    // Copied beside opencode's own config rather than registered from inside this npm package: a
+    // registration pointing into node_modules goes stale the moment the package is reinstalled
+    // elsewhere (npx, pnpm, another prefix) and opencode then fails to load the card silently.
+    const dest = join(OPENCODE_DIR, "freein-tui");
+    let target = dest;
+    if (!dryRun) {
+      try {
+        rmSync(dest, { recursive: true, force: true });
+        mkdirSync(dest, { recursive: true });
+        for (const name of readdirSync(bundled)) {
+          try {
+            copyFileSync(join(bundled, name), join(dest, name));
+          } catch {}
+        }
+      } catch {
+        target = bundled;
+      }
+    }
     const cfg = readJson(CLI_JSON) || { $schema: "https://opencode.ai/v2/cli.json" };
-    writeJson(CLI_JSON, { ...cfg, plugins: [...withoutOurs(cfg.plugins), bundled] }, "opencode 2.x: TUI card", "plugins: " + bundled + " (bundled " + (bundledVersion(TUI_PKG_NAME) || "?") + ")");
+    writeJson(CLI_JSON, { ...cfg, plugins: [...withoutOurs(cfg.plugins), target] }, "opencode 2.x: TUI card", "plugins: " + target + " (bundled " + (bundledVersion(TUI_PKG_NAME) || "?") + ")");
     return true;
   }
   if (dryRun) {
@@ -972,7 +990,7 @@ function mergeCodexConfig(current) {
     'env_key = "FREEIN_API_KEY"',
     "request_max_retries = 2",
     "stream_max_retries = 2",
-    "stream_idle_timeout_ms = 120000",
+    "stream_idle_timeout_ms = 60000",
   ].join("\n");
   const rest = out.join("\n").trim();
   return head + "\n\n" + (rest ? rest + "\n\n" : "") + block + "\n";
@@ -1548,6 +1566,7 @@ function remove() {
     if (dryRun) return say("opencode: plugin files", dir, "would remove");
     for (const name of ["server.ts", "tui.tsx"]) rmSync(join(dir, name), { force: true });
     if (!others.length) rmSync(dir, { recursive: true, force: true });
+    rmSync(join(OPENCODE_DIR, "freein-tui"), { recursive: true, force: true });
     say("opencode: plugin files", dir, "removed");
   };
   // ~/.config/opencode is only removed when setup created it and nothing else ever filled it.
