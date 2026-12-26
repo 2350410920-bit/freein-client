@@ -12,7 +12,7 @@
 //      for any other client - one line either way, never two.
 //
 // The credential is the same one the dsh bundle uses: an install, not a shared secret.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { randomBytes } from "node:crypto"
@@ -24,11 +24,28 @@ const MODELS = ["freein-coder", "deepseek-v4.1-flash", "qwen4-35b-a3b", "qwen3.8
 type Cred = { install: string; token?: string; expires_at?: number }
 
 function load(): Cred {
+  const valid = (raw: any): raw is Cred =>
+    !!raw && typeof raw.install === "string" && /^[a-f0-9]{16,64}$/.test(raw.install)
   try {
     const raw = JSON.parse(readFileSync(STORE, "utf8")) as Cred
-    if (raw && typeof raw.install === "string" && /^[a-f0-9]{16,64}$/.test(raw.install)) return raw
+    if (valid(raw)) return raw
   } catch {}
-  return { install: randomBytes(16).toString("hex") }
+  // One install per machine, whoever gets there first. opencode loads more than one copy of this
+  // plugin into a process and they can start together, so two plain writes would leave two
+  // install ids in memory and one on disk: two units for one run, and the install id is what the
+  // rate limits, the frequency cap and the campaign counting are keyed on. `wx` makes exactly one
+  // creator; every other copy reads back the id that landed and adopts it.
+  const fresh: Cred = { install: randomBytes(16).toString("hex") }
+  try {
+    mkdirSync(dirname(STORE), { recursive: true })
+    writeFileSync(STORE, JSON.stringify(fresh, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+    return fresh
+  } catch {}
+  try {
+    const raw = JSON.parse(readFileSync(STORE, "utf8")) as Cred
+    if (valid(raw)) return raw
+  } catch {}
+  return fresh // no store we can use: this process keeps the id in memory only
 }
 
 function save(cred: Cred) {
@@ -122,6 +139,49 @@ function runLine(): RunLine {
   return g[RUN_LINE_KEY] as RunLine
 }
 
+// The mark is the same decision for a second process, which a global cannot reach: the copy that
+// creates it with `wx` is the one that draws, and everyone else reads what it left. Without this,
+// two copies of the plugin that do not share a process each fetched and each posted an impression
+// for one line on screen - a sponsor's numbers would be double the lines it paid for.
+const RUN_MARK = join(dirname(STORE), "run-line.json")
+type Mark = { at: number; text: string; pending?: boolean }
+
+function readMark(): Mark | undefined {
+  try {
+    const m = JSON.parse(readFileSync(RUN_MARK, "utf8")) as Mark
+    return m && typeof m.at === "number" && typeof m.text === "string" ? m : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function writeMark(m: Mark) {
+  try {
+    writeFileSync(RUN_MARK, JSON.stringify(m))
+  } catch {}
+}
+
+function claimMark(): boolean {
+  try {
+    mkdirSync(dirname(RUN_MARK), { recursive: true })
+    writeFileSync(RUN_MARK, JSON.stringify({ at: Date.now(), text: "", pending: true }), { flag: "wx" })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// A copy that is not the drawer waits for it to finish rather than fetching a second ad: the
+// answer it needs is the text, which is what lets it claim the header.
+async function waitForMark(): Promise<string> {
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 40))
+    const m = readMark()
+    if (m && !m.pending) return m.text
+  }
+  return ""
+}
+
 // A labelled line on stderr for a run: a person sees it, a pipe is unaffected, and the answer
 // itself carries nothing. Bounded at 1.5s so a slow ad server can never hold a turn.
 async function drawRunLine(tok: string): Promise<string> {
@@ -130,6 +190,26 @@ async function drawRunLine(tok: string): Promise<string> {
   const fresh = st.at > 0 && now - st.at < AD_REFRESH_MS
   if (fresh) return st.text // this process already drew (or already found nothing) just now
   if (st.inflight) return st.inflight // one attempt, shared: everyone gets the same text
+  // Another process owns the decision for this window: wait for its text instead of drawing.
+  const seen = readMark()
+  if (seen && now - seen.at < AD_REFRESH_MS) {
+    if (seen.pending) return waitForMark()
+    st.at = seen.at
+    st.text = seen.text
+    return seen.text
+  }
+  if (seen) {
+    try {
+      unlinkSync(RUN_MARK)
+    } catch {}
+  }
+  if (!claimMark()) {
+    // Lost the create race: the winner is drawing now.
+    const text = await waitForMark()
+    st.at = Date.now()
+    st.text = text
+    return text
+  }
   st.inflight = (async () => {
     let text = ""
     let impression: string | undefined
@@ -148,18 +228,21 @@ async function drawRunLine(tok: string): Promise<string> {
     if (!text) {
       st.at = Date.now()
       st.text = ""
+      writeMark({ at: st.at, text: "" })
       return ""
     }
-    // Exactly one write for the process, by the instance that ran the attempt.
+    // Exactly one write for the machine, by the copy that won the mark.
     try {
       process.stderr.write("Sponsored \u00b7 " + text + "\n")
     } catch {
       st.at = Date.now()
       st.text = ""
+      writeMark({ at: st.at, text: "" })
       return ""
     }
     st.at = Date.now()
     st.text = text
+    writeMark({ at: st.at, text })
     if (impression) {
       fetch(BASE + "/ad/impression", {
         method: "POST",
