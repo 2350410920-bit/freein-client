@@ -174,6 +174,34 @@ function diffText(a, b) {
   return out.join("\n");
 }
 
+// Which files freein created, recorded on disk. Setup writes some files more than once (the
+// provider first, the surface after), and a backup of our own first write would make `freein
+// remove` restore freein's config instead of deleting a file the person never had. So a created
+// file is never backed up, and remove reads this record to know what it may delete.
+const CREATED_MARK = join(HOME, ".freein", "created.json");
+function createdPaths() {
+  const list = readJson(CREATED_MARK);
+  return new Set(Array.isArray(list) ? list.map(String) : []);
+}
+function rememberCreated(path) {
+  if (dryRun) return;
+  const set = createdPaths();
+  if (set.has(path)) return;
+  set.add(path);
+  try {
+    mkdirSync(dirname(CREATED_MARK), { recursive: true });
+    writeFileSync(CREATED_MARK, JSON.stringify([...set], null, 2) + "\n");
+  } catch {}
+}
+function forgetCreated(path) {
+  const set = createdPaths();
+  if (!set.delete(path)) return;
+  try {
+    if (set.size) writeFileSync(CREATED_MARK, JSON.stringify([...set], null, 2) + "\n");
+    else rmSync(CREATED_MARK, { force: true });
+  } catch {}
+}
+
 function writeJson(path, value, label, note) {
   const before = existsSync(path) ? readFileSync(path, "utf8") : null;
   const next = JSON.stringify(value, null, 2) + "\n";
@@ -183,7 +211,8 @@ function writeJson(path, value, label, note) {
     return true;
   }
   mkdirSync(dirname(path), { recursive: true });
-  if (before !== null && !existsSync(path + STAMP)) {
+  if (before === null) rememberCreated(path);
+  else if (!createdPaths().has(path) && !existsSync(path + STAMP)) {
     copyFileSync(path, path + STAMP);
     backupsMade += 1;
   }
@@ -1303,16 +1332,42 @@ function status() {
 
 function remove() {
   const restored = new Set();
+  // A file with no .freein-backup beside it is one setup created: there was nothing to back up.
+  // Remove is then allowed to delete it instead of leaving an empty stub behind.
+  const createdByUs = createdPaths();
   const restore = (path, label) => {
-    if (!existsSync(path + STAMP)) return;
-    if (dryRun) {
-      say(label, path, "would restore from backup");
+    if (existsSync(path + STAMP)) {
+      // A backup that carries freein's own keys is a backup of a write freein made, not of a
+      // config the person had: 0.3.22 and earlier backed up their own first pass. Treat it as
+      // created, so what is left behind can be deleted instead of restored as a stub.
+      try {
+        if (/freein/i.test(readFileSync(path + STAMP, "utf8"))) createdByUs.add(path);
+      } catch {}
+      if (dryRun) {
+        say(label, path, "would restore from backup");
+        return;
+      }
+      copyFileSync(path + STAMP, path);
+      rmSync(path + STAMP, { force: true });
+      restored.add(path);
+      say(label, path, "restored from backup");
       return;
     }
-    copyFileSync(path + STAMP, path);
-    rmSync(path + STAMP, { force: true });
-    restored.add(path);
-    say(label, path, "restored from backup");
+    if (existsSync(path)) createdByUs.add(path);
+  };
+
+  // Nothing left in the file but what a config needs to be a file: no keys at all, or only
+  // $schema and empty containers. A file setup created that ends up in this state is deleted,
+  // because a 51-byte stub is a mess the user did not have before they ran setup.
+  const isStub = (cfg) => {
+    for (const [key, value] of Object.entries(cfg || {})) {
+      if (key === "$schema") continue;
+      if (value === null || value === undefined) continue;
+      if (Array.isArray(value) && value.length === 0) continue;
+      if (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0) continue;
+      return false;
+    }
+    return true;
   };
 
   // dsh keeps its plugins in its own profile, so taking it back out means asking dsh.
@@ -1335,6 +1390,36 @@ function remove() {
     const r = spawnSync("dsh", ["plugin", "--profile", "web", "remove", "freein-dsh"], { encoding: "utf8" });
     say("dsh: banner bundle", profile, r.status === 0 ? "removed" : "failed", r.status === 0 ? undefined : (r.stderr || r.stdout || "").trim().split("\n").slice(-3).join("\n"));
   };
+  // setup copies the two plugin files into opencode's own config directory, which is the one
+  // place opencode can load them from after a reinstall. They are ours, so they go; a file
+  // somebody else put in that directory stays, and the directory stays with it.
+  const dropPluginFiles = () => {
+    const dir = join(OPENCODE_DIR, "freein");
+    if (!existsSync(dir)) return;
+    let others = [];
+    try {
+      others = readdirSync(dir).filter((name) => name !== "server.ts" && name !== "tui.tsx");
+    } catch {
+      return;
+    }
+    if (dryRun) return say("opencode: plugin files", dir, "would remove");
+    for (const name of ["server.ts", "tui.tsx"]) rmSync(join(dir, name), { force: true });
+    if (!others.length) rmSync(dir, { recursive: true, force: true });
+    say("opencode: plugin files", dir, "removed");
+  };
+  // ~/.config/opencode is only removed when setup created it and nothing else ever filled it.
+  const dropEmptyOpencodeDir = () => {
+    if (!existsSync(OPENCODE_DIR)) return;
+    try {
+      if (readdirSync(OPENCODE_DIR).length) return;
+    } catch {
+      return;
+    }
+    if (dryRun) return say("opencode: config directory", OPENCODE_DIR, "would remove");
+    rmSync(OPENCODE_DIR, { recursive: true, force: true });
+    say("opencode: config directory", OPENCODE_DIR, "removed");
+  };
+
   const strip = (path, keys, label) => {
     const cfg = readJson(path);
     if (!cfg) return;
@@ -1359,6 +1444,12 @@ function remove() {
     }
     if (!changed) return;
     if (dryRun) return say(label, path, "would remove freein entries");
+    if (createdByUs.has(path) && isStub(cfg)) {
+      rmSync(path, { force: true });
+      forgetCreated(path);
+      say(label, path, "removed");
+      return;
+    }
     writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
     say(label, path, "removed freein entries");
   };
@@ -1368,16 +1459,19 @@ function remove() {
   const stripCodex = () => {
     const files = [CODEX_CONFIG, CODEX_MODELS_JSON, CODEX_DOTENV];
     if (!files.some((f) => existsSync(f))) return;
-    if (existsSync(CODEX_CONFIG + STAMP)) {
-      restore(CODEX_CONFIG, "Codex: config.toml");
-    }
+    restore(CODEX_CONFIG, "Codex: config.toml");
     if (existsSync(CODEX_CONFIG)) {
       try {
         const current = readFileSync(CODEX_CONFIG, "utf8");
         const next = stripCodexConfig(current);
         if (next !== current) {
+          const empty = !next.replace(/^\s*#.*$/gm, "").trim();
           if (dryRun) say("Codex: config.toml", CODEX_CONFIG, "would remove freein entries");
-          else {
+          else if (empty && createdByUs.has(CODEX_CONFIG)) {
+            rmSync(CODEX_CONFIG, { force: true });
+            forgetCreated(CODEX_CONFIG);
+            say("Codex: config.toml", CODEX_CONFIG, "removed");
+          } else {
             writeFileSync(CODEX_CONFIG, next);
             say("Codex: config.toml", CODEX_CONFIG, "removed freein entries");
           }
@@ -1419,6 +1513,8 @@ function remove() {
   strip(CLAUDE_SETTINGS, [], "Claude Code: settings.json");
   stripCodex();
   removeDsh();
+  dropPluginFiles();
+  dropEmptyOpencodeDir();
 }
 
 // Is the DeepSeek Harness desktop app (the Electron one) on this machine? It creates and
