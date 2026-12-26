@@ -93,6 +93,13 @@ const BASE = process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev/v1";
 // than from the npm registry is what keeps a fresh install off a registry that refuses a version
 // younger than 24 hours (pnpm 12) and quietly hands back an older one.
 const HOST = (process.env.FREEIN_HOST || BASE.replace(/\/v1$/, "")).replace(/\/$/, "");
+// What to say to someone who has freein but no harness for it to wire. It names the tools and
+// points at the page that says how to install each one: "install opencode, Claude Code, dsh or
+// Codex" alone leaves a person who came for Claude Code to work out the rest themselves.
+const NO_HARNESS =
+  "no harness found: freein wires a tool you already have, so install one first - opencode, Claude Code, Codex or dsh. How to install each: " +
+  HOST +
+  "/docs/clients. Then run: freein setup";
 
 // latest.json is the single source of truth for "what is the current build": the tarball URLs and
 // their hashes, written by npm/scripts/host-pack.mjs into the same deployment as the files it
@@ -1189,6 +1196,22 @@ function claudeDesktopPresent() {
   );
 }
 
+// The desktop app's own evidence: where the app installs itself, or its desktop entry. The CLI's
+// data directory (~/.local/share/opencode) is deliberately not a signal - the CLI creates it, it
+// stays behind when the app is uninstalled, and counting it made status claim "OpenCode Desktop
+// wired" on machines that only ever had the CLI. A row that claims something is wired when it is
+// not is worse than a missing row.
+function opencodeDesktopPresent() {
+  const fixed = ["/opt/OpenCode", "/usr/share/opencode", "/usr/lib/opencode", "/var/lib/flatpak/app/ai.opencode.OpenCode"];
+  if (fixed.some((p) => existsSync(p))) return true;
+  for (const dir of [join(HOME, ".local", "share", "applications"), "/usr/share/applications", "/usr/local/share/applications"]) {
+    try {
+      if (readdirSync(dir).some((n) => /opencode/i.test(n) && n.endsWith(".desktop"))) return true;
+    } catch {}
+  }
+  return false;
+}
+
 function detect() {
   return {
     "opencode CLI": have("opencode") || existsSync(OPENCODE_DIR),
@@ -1197,10 +1220,7 @@ function detect() {
     // second `freein setup` wire the desktop surface too, from a path inside the npm package -
     // the stale-path failure this split exists to avoid. The app's own install locations are
     // the signal; the shared data directory counts only when no CLI on PATH owns it.
-    "OpenCode Desktop":
-      existsSync("/opt/OpenCode") ||
-      existsSync("/usr/share/opencode") ||
-      (!have("opencode") && existsSync(join(HOME, ".local", "share", "opencode"))),
+    "OpenCode Desktop": opencodeDesktopPresent(),
     "Claude Code": have("claude") || existsSync(join(HOME, ".claude")),
     "Claude Desktop": claudeDesktopPresent(),
     dsh: have("dsh"),
@@ -1332,7 +1352,7 @@ async function setup() {
     result[name] = entry;
   }
   if (!Object.keys(result).length) {
-    result.none = { provider: false, surface: "no harness found: install opencode, Claude Code, dsh or Codex, then run freein setup again (dsh: npm i -g @deepseek-ai/dsh@0.3.0-rc.4)" };
+    result.none = { provider: false, surface: NO_HARNESS };
   }
   // One curl has to be enough. When the key could not be minted (offline, rate limited) the
   // harnesses are still wired, so say the one thing that is left instead of leaving a machine
@@ -2003,7 +2023,7 @@ function versionRows(manifest) {
 // because a status that lists problems without naming the one command is not a status.
 function readiness(surfaces) {
   const entries = Object.entries(surfaces).filter(([n]) => n !== "none");
-  if (!entries.length) return { ready: false, step: "curl -fsSL " + HOST + "/install.sh | sh", why: "no harness wired" };
+  if (!entries.length) return { ready: false, step: "install opencode, Claude Code, Codex or dsh - " + HOST + "/docs/clients", why: "no harness to wire yet" };
   const wired = entries.filter(([, e]) => {
     const p = e.provider;
     return p === true || p === "wired" || /^wired in profile/.test(String(p));
@@ -2205,7 +2225,7 @@ if (cmd === "setup") {
   else {
     header("freein status");
     if (!Object.keys(s).length) {
-      note("no harness found: install opencode, Claude Code, dsh or Codex, then run freein setup (dsh: npm i -g @deepseek-ai/dsh@0.3.0-rc.4)");
+      note(NO_HARNESS);
       console.log();
     } else {
       harnessRows(s);
