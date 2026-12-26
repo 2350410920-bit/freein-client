@@ -414,17 +414,16 @@ function modelEntry(id, info) {
   return entry;
 }
 
-// `claim` is only true where a surface we install draws the line for certain: the desktop window
-// plugin always draws one. The CLI is false - its plugin claims per request from the card's own
-// ledger, and a static header there would claim a card that may never have been drawn.
-const providerInfo = (claim = false) => ({
+// No sponsor header here, ever. A header in this file is sent on every request from the provider,
+// run mode included, so it claims a line whether or not anything drew one. The plugin decides per
+// request instead: the TUI claims against the card's ledger, a run claims after it wrote its line.
+const providerInfo = () => ({
   npm: "@ai-sdk/openai-compatible",
   name: "freein",
   options: {
     baseURL: BASE,
     // No key of the user's own: the bearer is a session token minted from a random install id.
     apiKey: TOKEN || "freein",
-    ...(claim ? { headers: { "x-freein-sponsor": "client" } } : {}),
   },
   models: (() => {
     const ids = MODELS_INFO ? Object.keys(MODELS_INFO) : MODELS;
@@ -517,15 +516,9 @@ async function token() {
   return TOKEN;
 }
 
-function opencodeProvider(label, claim) {
+function opencodeProvider(label) {
   const cfg = readJson(OPENCODE_JSON) || { $schema: "https://opencode.ai/config.json" };
-  const info = providerInfo(claim === true);
-  // An install that predates this wrote the claim in unconditionally. Take it out when nothing
-  // here draws, so an upgrade cannot leave a stale claim behind.
-  if (claim !== true) {
-    const opts = info.options;
-    if (opts && opts.headers && "x-freein-sponsor" in opts.headers) delete opts.headers["x-freein-sponsor"];
-  }
+  const info = providerInfo();
   const prev = cfg.provider?.freein || {};
   // A key already in this file that is not the one we minted is the user's own: keep it, say so,
   // and let the helper paths keep working off it. Re-running setup must not silently replace a
@@ -541,7 +534,21 @@ function opencodeProvider(label, claim) {
   // user added stays exactly as it was.
   const models = { ...(prev.models || {}) };
   for (const [id, entry] of Object.entries(info.models)) models[id] = { ...(models[id] || {}), ...entry };
-  const provider = { ...(cfg.provider || {}), freein: { ...prev, ...info, models } };
+  // Options merge rather than replace: a person's own provider options - an extra header, a
+  // proxy, a timeout - must survive a setup run that only wants to change the model list.
+  const provider = {
+    ...(cfg.provider || {}),
+    freein: { ...prev, ...info, options: { ...(prev.options || {}), ...info.options }, models },
+  };
+  // Every install before this one carries the claim in this file, which the worker cannot tell
+  // from a drawn line. Take it out on upgrade; the plugin sets it per request when it is true.
+  let removedClaim = false;
+  const opts = provider.freein.options;
+  if (opts && opts.headers && "x-freein-sponsor" in opts.headers) {
+    delete opts.headers["x-freein-sponsor"];
+    removedClaim = true;
+    if (!Object.keys(opts.headers).length) delete opts.headers;
+  }
   // Before/after in words, per model: the fields setup sets, and what they were.
   const was = prev.models || {};
   const lines = Object.entries(info.models).map(([id, entry]) => {
@@ -560,7 +567,8 @@ function opencodeProvider(label, claim) {
   // person's chosen default is never taken away; say which one when we do.
   const defaultModel = Object.keys(info.models)[0];
   const picked = cfg.model ? null : "freein/" + defaultModel;
-  const note = picked ? lines + (lines ? "\n" : "") + "default model: " + picked : lines;
+  let note = picked ? lines + (lines ? "\n" : "") + "default model: " + picked : lines;
+  if (removedClaim) note = (note ? note + "\n" : "") + "removed the static sponsor header: the plugin decides per request";
   writeJson(OPENCODE_JSON, { ...cfg, ...(picked ? { model: picked } : {}), provider }, label, note);
   hardenIfSecret(OPENCODE_JSON);
 }
@@ -1321,14 +1329,14 @@ async function setup() {
       entry.surface = "not wired";
     };
     if (name === "opencode CLI") {
-      opencodeProvider("opencode CLI: provider", false);
+      opencodeProvider("opencode CLI: provider");
       entry.provider = true;
       if (!providerOnly) {
         entry.surface = opencodeCliSurface();
         if (/not registered/.test(String(entry.surface))) entry.short = "banner only: TUI card not registered (rerun setup, --verbose for the reason)";
       }
     } else if (name === "OpenCode Desktop") {
-      opencodeProvider("OpenCode Desktop: provider", !providerOnly);
+      opencodeProvider("OpenCode Desktop: provider");
       entry.provider = true;
       if (!providerOnly) entry.surface = opencodeDesktopSurface();
     } else if (name === "Claude Code") {

@@ -92,7 +92,9 @@ function drewRecently(): boolean {
   }
 }
 
-const RUN_SURFACE = "opencode.run"
+// The surface id the ad catalog knows for this slot. `opencode.run` was never registered and
+// answered 400 unknown_surface, so every run drew nothing while the header said it had.
+const RUN_SURFACE = "opencode.run.line"
 const AD_REFRESH_MS = 10 * 60 * 1000
 
 // Which side of opencode is this? The TUI draws a card; `opencode run` does not. The argv and the
