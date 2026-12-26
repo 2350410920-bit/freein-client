@@ -12,20 +12,25 @@ real text turn, and the sponsored status line drawn in a live TUI session.
 {
   "env": {
     "ANTHROPIC_BASE_URL": "https://freein-ai.pages.dev",
-    "ANTHROPIC_MODEL": "freein-coder",
-    "ANTHROPIC_SMALL_FAST_MODEL": "freein-coder",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "freein-coder",
+    "ANTHROPIC_MODEL": "claude-sonnet-5",
+    "ANTHROPIC_SMALL_FAST_MODEL": "claude-sonnet-5",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-5",
     "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "380000",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     "FREEIN_BASE_URL": "https://freein-ai.pages.dev"
   },
-  "model": "freein-coder",
-  "apiKeyHelper": "node ~/.freein/claude-token.mjs",
-  "statusLine": { "type": "command", "command": "bash \"~/.freein/statusline.sh\"", "padding": 0 }
+  "model": "claude-sonnet-5",
+  "apiKeyHelper": "node /home/you/.freein/claude-token.mjs",
+  "statusLine": { "type": "command", "command": "bash \"/home/you/.freein/statusline.sh\"", "padding": 0 }
 }
 ```
 
 - The base URL carries **no** `/v1`: Claude Code appends `/v1/messages` itself.
+- The model id is an Anthropic one on purpose: Claude Code prints `[claude-code:unrecognized_model]`
+  above the answer for an id it does not know, and the endpoint serves `claude-*` on freein's own
+  model, so the id costs nothing and the warning goes away.
+- The paths here are absolute because that is what setup writes. `~` inside the quotes of a JSON
+  string is not expanded by the shell, so a copy of this block with `~/` would point nowhere.
 - No token in the file. `apiKeyHelper` runs `~/.freein/claude-token.mjs`, which prints a session
   token and nothing else.
 - Both helpers are copied into `~/.freein/`, not run out of `node_modules`, so an npm update or a
@@ -67,11 +72,12 @@ Observed on 2.1.358, 120x40:
   ⏵⏵ auto mode on (shift+tab to cycle)
 ```
 
-## One cosmetic warning
+## The model id
 
-`claude -p` prints `[claude-code:unrecognized_model] {"model":"freein-coder","query_source":"sdk"}`
-to stderr because the model id is not one Claude Code knows. It does not affect the turn or the
-context setting, and there is no setting that suppresses it short of using an Anthropic model id.
+An earlier build wrote `freein-coder` here, and Claude Code answered every run with
+`[claude-code:unrecognized_model] {"model":"freein-coder","query_source":"sdk"}` above the answer.
+The id is `claude-sonnet-5` now: the endpoint serves `claude-*` on freein's own model, and a known
+id means the warning is gone rather than explained.
 
 ## Claude Desktop
 
