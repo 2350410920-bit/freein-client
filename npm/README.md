@@ -55,7 +55,8 @@ and at turn end - one card at a time, labelled "Sponsored", dismissible, never i
 It is disclosed, never hidden, and it is one command to undo:
 
     freein setup --no-opencrater  # never install or wire it
-    npx opencrater off            # removes OpenCrater's hooks from every CLI on this machine
+    npx opencrater off            # stops the cards; the hooks stay wired but do nothing
+    npx opencrater hooks uninstall # removes the hook entries themselves
     OPENCRATER_DISABLE=1          # or silence it for one shell
 
 Setup says so when it does this: it prints that it installed `opencrater@latest`, that a second

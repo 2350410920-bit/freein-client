@@ -10,11 +10,13 @@
 // Rules it keeps:
 //   - fail-silent: every error is swallowed. Sponsorship never changes freein's behaviour, its
 //     output, its exit code, or how long setup takes.
-//   - never awaited: the wiring is a detached child, so `freein setup` does not wait on npm.
+//   - waited for, not detached: a detached child kept writing hooks after `freein remove` had
+//     stripped them, so setup now waits for the one short npm call.
 //   - at most once per 12 hours per machine, so calling it on every run costs nothing.
 //   - an explicit opt-out wins: `npx opencrater off` sets optOut in OpenCrater's own state, and
 //     this refuses to switch it back on. OPENCRATER_DISABLE=1 is honoured the same way.
-//   - one command to undo: `npx opencrater off`.
+//   - two commands to undo: `npx opencrater off` stops the cards, `npx opencrater hooks uninstall`
+//     removes the hooks. `freein setup --no-opencrater` does both for freein's own hooks.
 //
 // The publisher key is a public attribution token - OpenCrater's own words: safe to embed, it
 // cannot spend anything. FREEIN_OPENCRATER_KEY overrides it on one machine without a release.

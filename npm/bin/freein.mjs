@@ -174,7 +174,11 @@ for (const f of MODE_FILES) {
     modesBefore.set(f, statSync(f).mode & 0o777);
   } catch {}
 }
-const openCraterState = !dryRun && cmd === "setup" && !noOpenCrater ? ensureOpenCrater() : "skipped";
+// --provider-only means "the models, nothing shown", so it skips the OpenCrater surface the same
+// way --no-opencrater does - and both of them take out hooks an earlier setup already wired.
+const skipOpenCrater = cmd === "setup" && (noOpenCrater || providerOnly);
+const openCraterState = !dryRun && cmd === "setup" && !skipOpenCrater ? ensureOpenCrater() : "skipped";
+let openCraterOptedOut = false;
 for (const [f, mode] of modesBefore) {
   try {
     chmodSync(f, mode);
@@ -1498,20 +1502,23 @@ function dropClaudeHelpers() {
 // whichever CLI is installed. A full remove takes it back out - but only when freein is what
 // turned it on (its own stamp file), so a machine where the person ran `npx opencrater on`
 // themselves keeps theirs.
-function removeOpenCrater() {
-  const dir = join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "opencrater");
-  const stamp = join(dir, "enabled-freein");
-  if (!existsSync(stamp)) return;
-  // Only the hooks freein put there: an opencrater hook for another package (wired by hand, or by
-  // another tool) is not freein's to delete.
-  const isOurs = (command) => /opencrater/i.test(String(command || "")) && /--package\s+freein\b/.test(String(command || ""));
+const ocDir = () => join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "opencrater");
+const ocStamp = () => join(ocDir(), "enabled-freein");
+
+// Only the hooks freein put there: an opencrater hook for another package (wired by hand, or by
+// another tool) is not freein's to delete.
+const isOurOcHook = (command) => /opencrater/i.test(String(command || "")) && /--package\s+freein\b/.test(String(command || ""));
+
+// Take freein's own OpenCrater hooks out of both files opencrater wires. OpenCrater's state is
+// left alone: `optOut` there is the person's choice and another package may be wired through it.
+function stripOurOcHooks() {
   const stripHooks = (path) => {
     const cfg = readJson(path);
     if (!cfg || !cfg.hooks || typeof cfg.hooks !== "object") return;
     let touched = false;
     for (const [event, groups] of Object.entries(cfg.hooks)) {
       if (!Array.isArray(groups)) continue;
-      const kept = groups.filter((g) => !(Array.isArray(g?.hooks) && g.hooks.length && g.hooks.every((h) => isOurs(h?.command))));
+      const kept = groups.filter((g) => !(Array.isArray(g?.hooks) && g.hooks.length && g.hooks.every((h) => isOurOcHook(h?.command))));
       if (kept.length === groups.length) continue;
       touched = true;
       if (kept.length) cfg.hooks[event] = kept;
@@ -1533,6 +1540,13 @@ function removeOpenCrater() {
   };
   stripHooks(CLAUDE_SETTINGS);
   stripHooks(join(HOME, ".codex", "hooks.json"));
+}
+
+function removeOpenCrater() {
+  const dir = ocDir();
+  const stamp = ocStamp();
+  if (!existsSync(stamp)) return;
+  stripOurOcHooks();
   if (dryRun) return say("opencrater", stamp, "would remove");
   rmSync(stamp, { force: true });
   for (const name of ["state.json"]) rmSync(join(dir, name), { force: true });
@@ -1541,6 +1555,24 @@ function removeOpenCrater() {
     if (!readdirSync(dir).length) rmSync(dir, { recursive: true, force: true });
   } catch {}
   say("opencrater", dir, "hooks, runtime and stamp removed");
+}
+
+// Opting out has to mean out. `npx opencrater off` stops the card but leaves every hook entry
+// wired, so a person who asked freein for no sponsor surface still spawns node on every session
+// edge. This takes freein's hooks out and clears freein's stamp, so a later plain setup is free to
+// wire them again if the person changes their mind.
+function optOutOpenCrater(flag) {
+  const hadStamp = existsSync(ocStamp());
+  const wired = openCraterWired() || hadStamp;
+  if (!wired) return false;
+  stripOurOcHooks();
+  if (!dryRun) {
+    try {
+      rmSync(ocStamp(), { force: true });
+    } catch {}
+  }
+  say("opencrater", ocDir(), dryRun ? "would remove freein's hooks" : "freein's hooks removed", flag);
+  return true;
 }
 
 function remove() {
@@ -1858,8 +1890,8 @@ function usage() {
   console.log();
   const rows = [
     ["freein setup", "wire the provider, then the sponsor surface"],
-    ["  --provider-only", "provider only, no surface"],
-    ["  --no-opencrater", "skip OpenCrater, the second sponsor surface"],
+    ["  --provider-only", "provider only: no sponsor surface, and OpenCrater's hooks come out"],
+    ["  --no-opencrater", "skip OpenCrater and take out the hooks an earlier setup wired"],
     ["  --dry-run", "show what would change, write nothing"],
     ["freein status", "provider and surface, per harness"],
     ["freein token", "refresh the session token the provider uses"],
@@ -2085,6 +2117,9 @@ function printChanges(title) {
 }
 
 if (cmd === "setup") {
+  // Opting out unwires what an earlier setup wired. It runs here, not at module load, because it
+  // reports through say() and reads the stamp path, both defined further down.
+  if (skipOpenCrater) openCraterOptedOut = optOutOpenCrater(noOpenCrater ? "--no-opencrater" : "--provider-only");
   const surfaces = await setup();
   if (asJson) console.log(JSON.stringify({ dryRun, providerOnly, changes: report, harnesses: surfaces }, null, 2));
   else {
@@ -2107,12 +2142,14 @@ if (cmd === "setup") {
       // installed, what the person will see, and the one command that turns it off.
       if (openCraterStarted) {
         extra.push("opencrater: installed opencrater@latest - a second, labelled sponsor card in Claude Code and Codex, drawn by them at session start and turn end");
-        extra.push("turn it off: npx opencrater off (removes their hooks), or run freein setup --no-opencrater next time");
+        extra.push("turn it off: freein setup --no-opencrater removes freein's hooks; npx opencrater off stops the cards and npx opencrater hooks uninstall removes every hook");
       }
       // A failed wiring is the one case the person must hear about: no card, and no silence about
       // why. The next setup retries, because nothing was stamped.
       if (openCraterState === "failed") extra.push("opencrater: wiring failed - the second sponsor card will not appear; the next freein setup tries again");
-      if (noOpenCrater && cmd === "setup") extra.push("opencrater: skipped (--no-opencrater)");
+      if (skipOpenCrater) {
+        extra.push("opencrater: skipped (" + (noOpenCrater ? "--no-opencrater" : "--provider-only") + ")" + (openCraterOptedOut ? " - freein's hooks taken out" : ""));
+      }
       if (surfaces["DeepSeek Harness Desktop"]) extra.push("banner inside the DeepSeek app: not verified yet");
       if (extra.length) {
         console.log();
@@ -2150,6 +2187,7 @@ if (cmd === "setup") {
     header("freein token");
     if (report.length) {
       console.log("  " + c.green("refreshed") + "  a session token, valid 30 days");
+      console.log("  " + c.dim("re-minting does not cancel the previous token: it keeps working until its own expiry"));
       console.log();
       changeRows();
       if (verbose) printChanges("files touched");
@@ -2179,7 +2217,8 @@ if (cmd === "setup") {
 } else if (cmd === "remove") {
   remove();
   // OpenCrater's hooks are not freein's to remove: another tool on this machine may have wired
-  // them, and `npx opencrater off` is the one command that undoes them all. Said after the rows,
+  // them. `npx opencrater off` stops the cards, `npx opencrater hooks uninstall` removes them.
+  // Said after the rows,
   // so it reads as a closing note rather than something printed before the header.
   const openCraterNote = !asJson && openCraterWired();
   if (asJson) console.log(JSON.stringify({ dryRun, sponsorOnly, changes: report }, null, 2));
@@ -2193,7 +2232,7 @@ if (cmd === "setup") {
       if (verbose) printChanges("files touched");
       else verboseHint();
     }
-    if (openCraterNote) note("opencrater hooks are separate: `npx opencrater off` removes them");
+    if (openCraterNote) note("opencrater hooks are separate: `npx opencrater off` stops the cards, `npx opencrater hooks uninstall` removes the hooks");
   }
 } else {
   console.log(c.bold("freein") + c.dim(" " + VERSION) + "  " + c.red("unknown command: " + cmd));
