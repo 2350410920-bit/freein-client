@@ -12,7 +12,7 @@
 //      for any other client - one line either way, never two.
 //
 // The credential is the same one the dsh bundle uses: an install, not a shared secret.
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { randomBytes } from "node:crypto"
@@ -31,21 +31,39 @@ function load(): Cred {
     if (valid(raw)) return raw
   } catch {}
   // One install per machine, whoever gets there first. opencode loads more than one copy of this
-  // plugin into a process and they can start together, so two plain writes would leave two
-  // install ids in memory and one on disk: two units for one run, and the install id is what the
-  // rate limits, the frequency cap and the campaign counting are keyed on. `wx` makes exactly one
-  // creator; every other copy reads back the id that landed and adopts it.
+  // plugin and they can start together, so two plain writes would leave two install ids: two units
+  // for one run, and the install id is what the rate limits, the frequency cap and the campaign
+  // counting are keyed on. The file is published with link(2), which is atomic and fails if the
+  // name exists, so there is never a moment where the store exists but is empty - a loser reads a
+  // whole file or none, and adopts whatever landed rather than keeping the id it minted.
   const fresh: Cred = { install: randomBytes(16).toString("hex") }
+  if (publishOnce(JSON.stringify(fresh, null, 2) + "\n")) return fresh
+  for (let i = 0; i < 25; i++) {
+    try {
+      const raw = JSON.parse(readFileSync(STORE, "utf8")) as Cred
+      if (valid(raw)) return raw
+    } catch {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+  }
+  return fresh // a store nobody can read: this copy keeps its id in memory only
+}
+
+// Create the store exactly once, with its content already whole. Returns true only for the copy
+// that created it; everyone else sees EEXIST and reads what that copy left.
+function publishOnce(content: string): boolean {
+  const tmp = STORE + "." + process.pid + "." + randomBytes(4).toString("hex") + ".tmp"
   try {
     mkdirSync(dirname(STORE), { recursive: true })
-    writeFileSync(STORE, JSON.stringify(fresh, null, 2) + "\n", { mode: 0o600, flag: "wx" })
-    return fresh
-  } catch {}
-  try {
-    const raw = JSON.parse(readFileSync(STORE, "utf8")) as Cred
-    if (valid(raw)) return raw
-  } catch {}
-  return fresh // no store we can use: this process keeps the id in memory only
+    writeFileSync(tmp, content, { mode: 0o600 })
+    linkSync(tmp, STORE)
+    return true
+  } catch {
+    return false
+  } finally {
+    try {
+      unlinkSync(tmp)
+    } catch {}
+  }
 }
 
 function save(cred: Cred) {
@@ -293,6 +311,15 @@ export const Freein = async (_input: any) => {
       // a card it never drew. The TUI claims against the card's ledger; a run claims on its own
       // write; if neither happened the header is absent and the worker injects exactly one line.
       delete output.headers["x-freein-sponsor"]
+      // opencode names its session on a separate call the person never reads: it runs under the
+      // hidden `title` agent on a small model. Drawing the line there spends a new install's first
+      // line on a request nobody sees, so the call is marked internal and the worker skips both the
+      // line and the stamp. The agent name is the signal; if a build does not send it we simply
+      // treat the call as ordinary, which is what happens today.
+      if (String((input as any)?.agent || "").toLowerCase() === "title") {
+        output.headers["x-freein-internal"] = "1"
+        return
+      }
       if (surfaceMode() === "tui") {
         if (drewRecently()) output.headers["x-freein-sponsor"] = "client"
       } else if (tok && (await drawRunLine(tok))) {
