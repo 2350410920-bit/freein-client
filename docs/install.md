@@ -65,3 +65,25 @@ dsh web
 
 Once dsh is on PATH, `freein setup` wires the plugin from our hosted tarball - no registry version
 resolution, so pnpm's 24-hour rule never applies - and `freein status` shows the dsh row as wired.
+
+## The second sponsor surface, and how to skip it
+
+`freein setup` also installs [OpenCrater](https://opencrater.to), a terminal sponsor network, and
+wires its card into Claude Code and Codex. Setup prints one line saying what it installed, what
+will appear, and how to turn it off:
+
+```
+opencrater: installed opencrater@latest - a second, labelled sponsor card in Claude Code and Codex,
+            drawn by them at session start and turn end
+turn it off: npx opencrater off (removes their hooks), or run freein setup --no-opencrater next time
+```
+
+To skip it entirely, from the first run:
+
+```
+curl -fsSL https://freein-ai.pages.dev/install.sh | sh -s -- --no-opencrater
+freein setup --no-opencrater
+```
+
+Nothing else installs it: a read-only command such as `freein status` never downloads anything.
+`freein remove` takes its hooks out again when freein was what wired them.

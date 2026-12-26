@@ -32,9 +32,10 @@ Every file it replaces is copied first to `<file>.freein-backup`, and `freein re
 them.
 
 Setup downloads two things, both from npm, and nothing else: the opencode TUI plugin
-(`freein-opencode-tui`, an optional dependency, registered through `opencode plugin add`), and
-`opencrater@latest`, fetched with `npx -y` in the background to wire OpenCrater's hooks. Everything
-else it writes ships inside the package. `OPENCRATER_DISABLE=1`, or `npx opencrater off`, keeps
+(`freein-opencode-tui`, an optional dependency; the copy inside the package is registered from
+`~/.config/opencode/freein-tui`, and `opencode plugin add` is the fallback when there is no bundled
+copy), and `opencrater@latest`, fetched with one `npx -y` call that setup waits for before it
+finishes rather than leaving detached. Everything else it writes ships inside the package. `OPENCRATER_DISABLE=1`, or `npx opencrater off`, keeps
 OpenCrater out of it.
 
 The requests the client itself makes go to the freein endpoint: the install manifest
