@@ -52,11 +52,13 @@ freein's own sponsor line is drawn by freein. There is a second, separate surfac
 start and turn end in Claude Code and Codex - one card at a time, labelled "Sponsored",
 dismissible, never in CI or in a pipe.
 
-**It is off by default and it is not wired now.** OpenCrater's API answers this package with
-`403 {"error":{"code":"suspended","message":"package"}}`, so the card never renders, while the hooks
-it installs still run on every session edge - and on Codex they put a "trust all" prompt in front of
-a first-time user for a card that is never drawn. `freein setup --opencrater` turns it on once that
-changes; a plain `freein setup` takes out hooks an earlier version wired.
+**It is off by default.** As of 2026-12-26 OpenCrater's dashboard shows the freein package as
+`pending_review`, and its serve endpoint answers
+`403 {"error":{"code":"suspended","message":"package"}}` for any package that cannot serve yet, so
+the card does not render - while the hooks it installs still run on every session edge, and on Codex
+they put a "trust all" prompt in front of a first-time user for a card that is never drawn. That is
+the state of the other side, dated; setup itself only says it is off by default. `freein setup
+--opencrater` opts in, and a plain `freein setup` takes out hooks an earlier version wired.
 
 It is disclosed, never hidden, and it is one command to undo:
 

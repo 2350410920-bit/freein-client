@@ -170,10 +170,11 @@ const sponsorOnly = args.includes("--sponsor-only");
 // (once per 12h), detached, silent, and skipped by --dry-run and by freein remove.
 // Only `setup` wires it. `status` is a read-only command and must not install anything.
 const noOpenCrater = args.includes("--no-opencrater");
-// Off by default. OpenCrater's own API answers 403 {"error":{"code":"suspended","message":"package"}}
-// for the freein package, so the card never renders - while the hooks it installs still run on every
-// session edge, and on Codex put a "trust all" prompt in front of a first-time user for a card that
-// is never drawn. Wiring is opt-in until that changes; --opencrater turns it on.
+// Off by default, opt-in with --opencrater. The surface used to be wired on every setup; it is not
+// any more, because while a package cannot serve, the hooks it installs still run on every session
+// edge and on Codex put a "trust all" prompt in front of a first-time user for a card that is never
+// drawn. The state of the other side of that belongs in the docs and the release notes, not in a
+// string this binary prints for years: see docs/install.md.
 const wantOpenCrater = args.includes("--opencrater");
 // OpenCrater rewrites ~/.claude/settings.json and ~/.codex/hooks.json to add its hooks, with the
 // default mode: a settings file the person had locked to 600 came back 644. The modes are captured
@@ -2187,11 +2188,10 @@ if (cmd === "setup") {
         // Said plainly, because the alternative is a silent absence: the surface is off by default
         // while OpenCrater's API refuses this package, and anyone who wired it earlier should hear
         // that the hooks are gone rather than discover it.
-        const why = noOpenCrater
-          ? "--no-opencrater"
-          : providerOnly
-            ? "--provider-only, so nothing is shown"
-            : "off by default: OpenCrater's API refuses this package (403 suspended), so its card would never render";
+        // Only our own flags and our own default are named here. A third party's live state is
+        // never printed from a binary: it is true today and wrong the day they approve us, and
+        // every setup after that would be telling the user something untrue.
+        const why = noOpenCrater ? "--no-opencrater" : providerOnly ? "--provider-only, so nothing is shown" : "off by default";
         extra.push("opencrater: not wired (" + why + ")" + (openCraterOptedOut ? "; freein's hooks taken out" : ""));
         if (!noOpenCrater && !providerOnly) extra.push("turn it on with: freein setup --opencrater");
       }

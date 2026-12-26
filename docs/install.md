@@ -73,16 +73,18 @@ network whose card is painted at session start and turn end in Claude Code and C
 default, and setup says so:
 
 ```
-opencrater: not wired (off by default: OpenCrater's API refuses this package (403 suspended), so
-            its card would never render)
+opencrater: not wired (off by default)
 turn it on with: freein setup --opencrater
 ```
 
-It is off because OpenCrater's API answers this package with
-`403 {"error":{"code":"suspended","message":"package"}}`. The card would never render, while the
-hooks it installs still run on every session edge, and on Codex they put a "trust all" prompt in
-front of a first-time user for a card that is never drawn. A plain `freein setup` also takes out
-hooks an earlier version wired.
+Why it is off, as of 2026-12-26: OpenCrater's dashboard shows the freein package as
+`pending_review`, and its serve endpoint answers
+`403 {"error":{"code":"suspended","message":"package"}}` for any package that cannot serve yet, so
+the card does not render. The hooks it installs still run on every session edge, and on Codex they
+put a "trust all" prompt in front of a first-time user for a card that is never drawn. That is a
+dated observation about someone else's service, not something setup prints: the line above says only
+that the surface is off by default. A plain `freein setup` also takes out hooks an earlier version
+wired.
 
 `freein setup --opencrater` opts in. The ways back out: `--no-opencrater` (skips it and removes
 freein's hooks), `npx opencrater off` (stops the cards, leaves the hooks), and
