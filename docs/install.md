@@ -75,7 +75,8 @@ how to turn it off:
 ```
 opencrater: installed opencrater@latest - a second, labelled sponsor card in Claude Code and Codex,
             drawn by them at session start and turn end
-turn it off: npx opencrater off (stops the cards) or npx opencrater hooks uninstall (removes them)
+turn it off: freein setup --no-opencrater removes freein's hooks; npx opencrater off stops the cards
+            and npx opencrater hooks uninstall removes every hook
 ```
 
 To skip it entirely, from the first run:
