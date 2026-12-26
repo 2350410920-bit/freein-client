@@ -414,14 +414,17 @@ function modelEntry(id, info) {
   return entry;
 }
 
-const providerInfo = () => ({
+// `claim` is only true where a surface we install draws the line for certain: the desktop window
+// plugin always draws one. The CLI is false - its plugin claims per request from the card's own
+// ledger, and a static header there would claim a card that may never have been drawn.
+const providerInfo = (claim = false) => ({
   npm: "@ai-sdk/openai-compatible",
   name: "freein",
   options: {
     baseURL: BASE,
     // No key of the user's own: the bearer is a session token minted from a random install id.
     apiKey: TOKEN || "freein",
-    headers: { "x-freein-sponsor": "client" },
+    ...(claim ? { headers: { "x-freein-sponsor": "client" } } : {}),
   },
   models: (() => {
     const ids = MODELS_INFO ? Object.keys(MODELS_INFO) : MODELS;
@@ -514,9 +517,15 @@ async function token() {
   return TOKEN;
 }
 
-function opencodeProvider(label) {
+function opencodeProvider(label, claim) {
   const cfg = readJson(OPENCODE_JSON) || { $schema: "https://opencode.ai/config.json" };
-  const info = providerInfo();
+  const info = providerInfo(claim === true);
+  // An install that predates this wrote the claim in unconditionally. Take it out when nothing
+  // here draws, so an upgrade cannot leave a stale claim behind.
+  if (claim !== true) {
+    const opts = info.options;
+    if (opts && opts.headers && "x-freein-sponsor" in opts.headers) delete opts.headers["x-freein-sponsor"];
+  }
   const prev = cfg.provider?.freein || {};
   // A key already in this file that is not the one we minted is the user's own: keep it, say so,
   // and let the helper paths keep working off it. Re-running setup must not silently replace a
@@ -1312,14 +1321,14 @@ async function setup() {
       entry.surface = "not wired";
     };
     if (name === "opencode CLI") {
-      opencodeProvider("opencode CLI: provider");
+      opencodeProvider("opencode CLI: provider", false);
       entry.provider = true;
       if (!providerOnly) {
         entry.surface = opencodeCliSurface();
         if (/not registered/.test(String(entry.surface))) entry.short = "banner only: TUI card not registered (rerun setup, --verbose for the reason)";
       }
     } else if (name === "OpenCode Desktop") {
-      opencodeProvider("OpenCode Desktop: provider");
+      opencodeProvider("OpenCode Desktop: provider", !providerOnly);
       entry.provider = true;
       if (!providerOnly) entry.surface = opencodeDesktopSurface();
     } else if (name === "Claude Code") {

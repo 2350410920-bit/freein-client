@@ -12,7 +12,8 @@
 // Rules every placement keeps:
 //   - labelled sponsored, always (label_required)
 //   - after the work: a session is routed, not running a turn, and has finished one
-//   - nothing at all when there is no ad or the endpoint cannot be reached
+//   - the unsold line when there is no ad or the endpoint cannot be reached, because the provider
+//     config for this install claims the header: a claim with an empty screen is a line nobody saw
 //   - a broken image degrades to text and can never take a surface down
 //   - a click goes through click_url so it records and redirects
 const plugin = require("@opencode/plugin")
@@ -24,6 +25,8 @@ const SURFACE_CARD = "opencode.panel.card"
 // The square badge, for the one slot whose box is too small and too wide for a banner.
 const MARK = "https://freein-ai.pages.dev/assets/sponsor-mark-128.png"
 const REFRESH_MS = 10 * 60 * 1000
+// The same line the worker injects into a reply when the catalog has nothing for us.
+const UNSOLD = "this ad slot is unsold - freein is free because sponsors pay for it."
 // The card visits now and then, the way a poster goes up and comes down.
 const ROTATE_MIN_MS = 5 * 60 * 1000
 const ROTATE_MAX_MS = 10 * 60 * 1000
@@ -44,7 +47,11 @@ module.exports = plugin.defineWindow((ctx) => {
   const layout = svc("Layout")
   const store = svc("Store")
 
-  let ads = {}
+  // The banner starts on the unsold line and a real ad replaces it. The provider config for this
+  // install carries the claim, so something labelled has to be on screen from the first paint.
+  let ads = {
+    banner: { label: "Sponsored", short: UNSOLD, unsold: true, surface: SURFACE_BANNER },
+  }
   let token = ""
   let install = ""
   let shownAt = { banner: 0, card: 0 }

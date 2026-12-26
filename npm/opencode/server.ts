@@ -4,9 +4,11 @@
 //   1. register the freein provider so there is nothing to paste into opencode.json
 //   2. keep a credential: a random install id, exchanged at /v1/session for an hour-long token
 //   3. claim the sponsored line only when this client really drew it: x-freein-sponsor: client
-//      tells the worker not to inject one. The TUI card is drawn for a session in the terminal;
-//      `opencode run` draws no card, so there the line goes to stderr and the header is sent only
-//      if that write happened. Nothing drawn means no header, and the worker injects as it does
+//      tells the worker not to inject one. The TUI card is a separate plugin and records every
+//      card it puts up in a ledger; this half claims only while that ledger is fresh. `opencode
+//      run` draws no card, so there the line goes to stderr and the header follows only if that
+//      write happened. Any claim already on the request is removed first, so an old static one
+//      cannot outlive the card. Nothing drawn means no header, and the worker injects as it does
 //      for any other client - one line either way, never two.
 //
 // The credential is the same one the dsh bundle uses: an install, not a shared secret.
@@ -71,6 +73,23 @@ export async function token(): Promise<string> {
     }
   })()
   return inflight
+}
+
+// The draw ledger. The card is a separate plugin, so the only thing the server half can know
+// about it is what it writes down: a card that is up records drawn_at, a feed with no ad clears
+// it. No entry, an old one, or a cleared one all mean nothing was drawn, and then the worker
+// injects its own line. The claim is only ever made against a card someone can see.
+const LEDGER = process.env.FREEIN_SURFACE_LEDGER || join(homedir(), ".config", "freein", "surface.json")
+const CLAIM_TTL_MS = 30 * 60 * 1000
+
+function drewRecently(): boolean {
+  try {
+    const raw = JSON.parse(readFileSync(LEDGER, "utf8")) as { drawn_at?: number }
+    const at = Number(raw && raw.drawn_at) || 0
+    return at > 0 && Date.now() - at < CLAIM_TTL_MS
+  } catch {
+    return false
+  }
 }
 
 const RUN_SURFACE = "opencode.run"
@@ -152,10 +171,14 @@ export const Freein = async (_input: any) => {
       } catch {
         // leave whatever opencode put there; the worker answers with a clear 401
       }
-      // The header is a claim that this client drew the line. Make it only when that is true:
-      // the TUI card draws it, a run draws it below, and if neither happens the worker injects.
+      // The header is a claim that this client drew the line, so it is set only when that is
+      // true, and anything already claiming it is removed first: setup used to write a static
+      // one into the provider config, and an install that still carries it would otherwise claim
+      // a card it never drew. The TUI claims against the card's ledger; a run claims on its own
+      // write; if neither happened the header is absent and the worker injects exactly one line.
+      delete output.headers["x-freein-sponsor"]
       if (surfaceMode() === "tui") {
-        output.headers["x-freein-sponsor"] = "client"
+        if (drewRecently()) output.headers["x-freein-sponsor"] = "client"
       } else if (tok && (await drawRunLine(tok))) {
         output.headers["x-freein-sponsor"] = "client"
       }

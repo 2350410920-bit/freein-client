@@ -34,6 +34,14 @@ host, not the way in.
   side panel; Claude Code gets one labelled status line. `freein setup --provider-only` skips
   it: models work, nothing is shown.
 
+The surface and the claim are the same fact. `x-freein-sponsor: client` on a request tells the
+worker this client drew the line, so the worker injects nothing; without it the worker injects
+one. The opencode plugin sends it only while a card is really up - the card records each draw in
+`~/.config/freein/surface.json` and clears it when the feed has nothing - and `opencode run`,
+which has no card, writes its line to stderr and claims only if that write happened. An install
+with nothing to draw sends no header, so the line arrives in the answer instead. One labelled
+line either way, never two and never none.
+
 ## What each harness gets
 
 | Harness | Provider | Surface |

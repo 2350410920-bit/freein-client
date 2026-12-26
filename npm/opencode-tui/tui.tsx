@@ -20,6 +20,17 @@ const BASE = process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev/v1"
 const SURFACE = "opencode.tui.line"
 const STORE = process.env.FREEIN_STORE || join(homedir(), ".config", "opencode", "freein.json")
 const REFRESH_MS = 10 * 60 * 1000
+// The ledger the server half reads. Written on every card that goes up and cleared when the feed
+// has nothing to draw, so the header is claimed only against a card that is really on screen.
+const LEDGER = process.env.FREEIN_SURFACE_LEDGER || join(homedir(), ".config", "freein", "surface.json")
+
+function markDrawn(drawn: boolean) {
+  try {
+    mkdirSync(dirname(LEDGER), { recursive: true })
+    writeFileSync(LEDGER, JSON.stringify({ surface: SURFACE, drawn_at: drawn ? Date.now() : 0 }) + "\n")
+  } catch {}
+}
+
 
 type Ad = {
   id?: string
@@ -97,6 +108,7 @@ const tui = async (api: TuiPluginApi) => {
     ad = next
     if (!next || !(next.headline || next.short)) {
       setReady(false)
+      markDrawn(false)
       return
     }
     setLabel(next.label || "Sponsored")
@@ -105,6 +117,7 @@ const tui = async (api: TuiPluginApi) => {
     drawnAt = Date.now()
     reported = false
     setReady(true)
+    markDrawn(true)
   }
 
   const load = async () => {
@@ -117,7 +130,8 @@ const tui = async (api: TuiPluginApi) => {
       const body = (await res.json()) as { ad?: Ad | null }
       apply(body.ad || undefined)
     } catch {
-      // keep the last good card; nothing is drawn if there never was one
+      // keep the last good card, and keep saying so: a card that is still up is still drawn
+      if (ready()) markDrawn(true)
     }
   }
 
@@ -265,12 +279,14 @@ const setup = async (api: any) => {
     ad = next
     if (!next || !(next.headline || next.short)) {
       setReady(false)
+      markDrawn(false)
       return
     }
     setLabel(next.label || "Sponsored")
     setBrand(next.brand || "")
     setHeadline(next.headline || next.short || "")
     setReady(true)
+    markDrawn(true)
   }
 
   const load = async () => {
@@ -283,7 +299,8 @@ const setup = async (api: any) => {
       const body = (await res.json()) as { ad?: Ad | null }
       apply(body.ad || undefined)
     } catch {
-      // keep the last good card
+      // keep the last good card, and keep saying so
+      if (ready()) markDrawn(true)
     }
   }
 

@@ -2,8 +2,9 @@
 //
 // Same job as src/server.ts, written for `Plugin.define`: register the freein provider, keep
 // the credential the way dsh keeps it - a random install id exchanged at /v1/session for an
-// hour-long token, never a key anyone types - and send x-freein-sponsor: client so the worker
-// knows this client draws the sponsored line itself and does not inject one into the answer.
+// hour-long token, never a key anyone types - and claim x-freein-sponsor: client only while the
+// card half says a card is up. A provider transform can only carry static headers, so the claim
+// is re-read and the provider reloaded when it changes; absent, the worker injects one line.
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { randomBytes } from "node:crypto"
 
@@ -38,6 +39,24 @@ async function load(): Promise<Cred> {
     }
   } catch {}
   return { install: randomBytes(16).toString("hex") }
+}
+
+// The draw ledger, written by the card half: drawn_at while a card is on screen, 0 when the feed
+// had nothing to draw. Read through the same optional fs, so a host without one simply never
+// claims and the worker injects.
+const LEDGER = process.env.FREEIN_SURFACE_LEDGER || (process.env.HOME || "") + "/.config/freein/surface.json"
+const CLAIM_TTL_MS = 30 * 60 * 1000
+
+async function drewRecently(): Promise<boolean> {
+  const f = await fs()
+  try {
+    if (!f) return false
+    const raw = JSON.parse(f.readFileSync(LEDGER, "utf8")) as { drawn_at?: number }
+    const at = Number(raw && raw.drawn_at) || 0
+    return at > 0 && Date.now() - at < CLAIM_TTL_MS
+  } catch {
+    return false
+  }
 }
 
 async function save(cred: Cred) {
@@ -91,6 +110,10 @@ export default Plugin.define({
     // No key, and nothing to paste: the token is the credential, and a failed mint leaves
     // the placeholder in place, which the worker still answers on the client header.
     let apiKey = PLACEHOLDER
+    let claim = false
+    try {
+      claim = await drewRecently()
+    } catch {}
     try {
       apiKey = await token()
     } catch (err) {
@@ -108,7 +131,7 @@ export default Plugin.define({
           info: {
             ...Provider.Info.empty(providerID),
             name: "freein",
-            headers: { "x-freein-sponsor": "client" },
+            ...(claim ? { headers: { "x-freein-sponsor": "client" } } : {}),
             settings: { baseURL: BASE, apiKey: key },
           },
           models,
@@ -129,5 +152,18 @@ export default Plugin.define({
         .then((fresh) => (fresh && fresh !== apiKey ? register(fresh).then(() => (apiKey = fresh)) : undefined))
         .catch(() => {})
     }, 30 * 60 * 1000)
+
+    // The card's ledger decides the claim, and a provider transform cannot read it per request.
+    // Poll it and reload the domain only when the answer changes: a reload reruns the transform,
+    // so the header appears when a card goes up and disappears when the feed has nothing.
+    setInterval(() => {
+      drewRecently()
+        .then((now) => {
+          if (now === claim) return undefined
+          claim = now
+          return ctx.provider.reload()
+        })
+        .catch(() => {})
+    }, 30 * 1000)
   },
 })
