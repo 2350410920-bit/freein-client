@@ -1,0 +1,33 @@
+# freein provider + default model + sponsor suppression header, for 0.2.7.
+#
+# The picker carries the ids /v1/models publishes, and nothing else. freein-coder is the route the
+# endpoint switches between its own underlying models; the rest are listed under their public ids
+# exactly as the endpoint advertises them. An id that is no longer published is not listed here,
+# because a picker that offers a name we do not serve is a promise we cannot keep.
+#
+# Difference from the published 0.2.2 row: no constant Authorization. The credential is
+# FREEIN_TOKEN, minted by index.js from the install id and refreshed before it expires; dsh
+# resolves an apiKeyEnv reference once per model request, so the refresh lands on the next
+# request. The x-freein-sponsor header stays: it is not a credential, it only tells the
+# worker this client draws the sponsor chip itself.
+- id: llm-pi-ai
+  config:
+    providers:
+      freein:
+        api: openai-completions
+        baseURL: https://freein-ai.pages.dev/v1
+        apiKeyEnv: FREEIN_TOKEN
+        headers:
+          x-freein-sponsor: client
+        models:
+          - id: freein-coder
+          - id: deepseek-v4.1-flash
+          - id: qwen4-35b-a3b
+          - id: qwen3.8-27b
+- id: agent-default-model
+  config:
+    provider: freein
+    model: freein-coder
+- insert:
+    - id: freein-sponsor
+      name: 'freein-dsh'

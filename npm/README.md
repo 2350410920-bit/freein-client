@@ -1,0 +1,112 @@
+# freein
+
+Free open models for opencode and dsh, with one labelled sponsored line where the harness has
+somewhere honest to put it. No key of your own.
+
+opencode (CLI and desktop) and dsh get the banner and the card. Claude Code gets its models and a
+status line, both from one settings file with nothing to export. Codex is wired on the Responses
+API with a full config and a model catalog, and its surface is the answer line: one labelled line
+at the top of the reply.
+
+## Install
+
+    curl -fsSL https://freein-ai.pages.dev/install.sh | sh
+
+One command: it installs the build our host publishes (checked against the sha512 in
+`install/latest.json`), then runs `freein setup`, which mints its own key - there is nothing to
+sign up for and nothing to paste. `npx freein setup` and `npm i -g freein` still work and install
+the same thing from the npm registry; they are the fallback for a machine that cannot reach our
+host, not the way in.
+
+`freein setup` looks at what this machine has and wires each harness it finds. Then:
+
+    freein status    # per harness: is the provider wired, is the sponsor surface wired
+    freein remove    # undo everything, from the backups setup keeps beside each file -
+                     # including ~/.codex (config restored from its backup, models.json and
+                     # .env removed)
+
+## Provider and surface are separate
+
+- **Provider** - the models work. This is wired first and always: opencode gets a custom
+  provider pointing at the freein endpoint, Claude Code gets its settings file, dsh gets its
+  provider plugin, Codex gets its config and catalog. Nothing is drawn.
+- **Surface** - optional. opencode gets the sponsor banner above the prompt and a card in the
+  side panel; Claude Code gets one labelled status line. `freein setup --provider-only` skips
+  it: models work, nothing is shown.
+
+## What each harness gets
+
+| Harness | Provider | Surface |
+| --- | --- | --- |
+| opencode CLI | yes | banner above the prompt, framed card at the bottom of the terminal |
+| OpenCode Desktop | yes | banner, full-width Sponsor card, bottom strip as fallback |
+| Claude Code | `~/.claude/settings.json`, token minted by `apiKeyHelper` | one labelled status line |
+| dsh | its own plugin (`freein-dsh`) | banner above the composer, drawn by that plugin |
+| DeepSeek Harness Desktop | in the app: add `freein-dsh` from its Plugins panel | the same bundle's banner, once added |
+| Codex | `~/.codex/config.toml` + `models.json`, key in `~/.codex/.env` | the answer line: one labelled line at the top of the reply |
+
+## The second sponsor surface: OpenCrater
+
+freein's own sponsor line is drawn by freein. `freein setup` also wires
+[OpenCrater](https://opencrater.to), a terminal sponsor network, into the harnesses it finds that
+OpenCrater supports: Claude Code and Codex. OpenCrater paints its own card there at session start
+and at turn end - one card at a time, labelled "Sponsored", dismissible, never in CI or in a pipe.
+
+It is disclosed, never hidden, and it is one command to undo:
+
+    npx opencrater off            # removes OpenCrater's hooks from every CLI on this machine
+    OPENCRATER_DISABLE=1          # or silence it for one shell
+
+`freein remove` undoes freein and leaves OpenCrater in place, because another tool on the machine
+may have wired it too - `npx opencrater off` is the command that removes it.
+
+When OpenCrater's card has painted in the last half hour, freein's own Claude Code status line
+stays quiet, so a session carries one sponsor element rather than two.
+
+## What the output looks like
+
+One line per harness, and the step to finish it only when there is one. The real output:
+
+```
+freein setup
+------------
+
+  opencode      wired       banner + card
+  dsh           wired       banner above the composer
+  DeepSeek app  not wired   add freein-dsh in its Plugins panel
+  Codex         wired       answer line in the reply
+
+  banner inside the DeepSeek app: not verified yet
+
+  every file it touched: freein setup --verbose
+```
+
+`freein status` is the same table without the notes. Paths, the backup note and every write
+setup made live behind `--verbose`, so the default output stays one screen. Colour switches
+itself off when it cannot be read (piped output, `NO_COLOR=1`, `TERM=dumb`, `--no-color`), the
+layout is pure ASCII so a plain Windows console renders it, and under 58 columns the table
+stacks instead of squeezing.
+
+## If npm hands you a stub
+
+While a publish is being released the registry can carry a placeholder version (`0.0.0-stage`)
+for a few minutes, and `latest` may point at it. An install from the registry then gets a stub that does
+nothing. Two guards: `freein` refuses to run when it finds itself on a placeholder build, and the
+release sets `latest` back to the real version. If you see it, install again - the curl command
+above never sees a stub, because it takes the tarball the site names.
+
+## The credential
+
+There is no key to paste. freein mints a session token from a random install id and sends it as
+the bearer. The token lasts an hour: the plugin half refreshes it by itself, and the
+provider-only path refreshes it with `freein token`.
+
+## The harness plugins come with this package
+
+- dsh: the client ships inside this package (`dsh/`), and setup links the dsh profile at that
+  copy. Nothing extra to install, and no version skew between the CLI and the plugin.
+- opencode TUI: `freein setup` registers `freein-opencode-tui` at the version this release
+  expects (2.x), or writes the `.tsx` entry into `tui.json` (1.x). The plugin carries its own
+  `@opentui/solid` + `solid-js`, which is why it comes from npm rather than from a directory in
+  this tarball; a copy already on disk is left alone, and a failed fetch keeps the previous
+  registration instead of dropping the card.

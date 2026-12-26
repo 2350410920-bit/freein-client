@@ -1,0 +1,44 @@
+{
+  "name": "freein-dsh",
+  "version": "0.3.1",
+  "description": "freein's DeepSeek Harness bundle: the sponsor banner above the composer, drawn from the ad the freein server picks",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "main": "./index.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/2350410920-bit/freein-client.git",
+    "directory": "npm/dsh"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "freein",
+    "cordis",
+    "plugin"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  }
+}

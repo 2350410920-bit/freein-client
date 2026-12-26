@@ -1,0 +1,30 @@
+{
+  "name": "freein-opencode-tui",
+  "version": "0.3.1",
+  "description": "freein's sponsor card for the opencode TUI: one labelled line above the composer and in the session sidebar",
+  "type": "module",
+  "exports": {
+    "./tui": "./tui.tsx"
+  },
+  "files": [
+    "tui.tsx",
+    "plugin.toml",
+    "README.md"
+  ],
+  "dependencies": {
+    "@opentui/solid": "^0.9.19",
+    "solid-js": "^1.9.0"
+  },
+  "keywords": [
+    "opencode",
+    "plugin",
+    "freein",
+    "sponsor"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/2350410920-bit/freein-client.git",
+    "directory": "npm/opencode-tui"
+  }
+}

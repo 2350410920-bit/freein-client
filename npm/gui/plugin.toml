@@ -1,0 +1,8 @@
+id = "freein-sponsor"
+name = "freein sponsor line"
+version = "0.1.0"
+contract = "1.23"
+description = "One labelled sponsored line at the bottom of the window."
+entry = "window.js"
+capabilities = ["network"]
+license = "MIT"

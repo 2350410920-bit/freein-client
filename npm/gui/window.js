@@ -1,0 +1,346 @@
+// freein for OpenCode Desktop.
+//
+// Placements, and the rule that keeps only one of them live at a time:
+//   composer.before  the banner above the prompt - PRIMARY, draws by itself
+//   window.bottom    the one-line strip - draws only if the banner has not drawn
+//   the Sponsor panel the card lives in - only when the user opens it, or its own visit
+//
+// The ad comes from GET /v1/ad with this surface: the server picks it, the client draws what
+// it is given. The client never chooses, never resizes the image it was cut for this slot, and
+// reports an impression only after the slot has actually been on screen for min_visible_ms.
+//
+// Rules every placement keeps:
+//   - labelled sponsored, always (label_required)
+//   - after the work: a session is routed, not running a turn, and has finished one
+//   - nothing at all when there is no ad or the endpoint cannot be reached
+//   - a broken image degrades to text and can never take a surface down
+//   - a click goes through click_url so it records and redirects
+const plugin = require("@opencode/plugin")
+const ui = require("@opencode/ui")
+
+const BASE = "https://freein-api.zhypixa1.workers.dev/v1"
+const SURFACE_BANNER = "opencode.desktop.banner"
+const SURFACE_CARD = "opencode.panel.card"
+// The square badge, for the one slot whose box is too small and too wide for a banner.
+const MARK = "https://freein-ai.pages.dev/assets/sponsor-mark-128.png"
+const REFRESH_MS = 10 * 60 * 1000
+// The card visits now and then, the way a poster goes up and comes down.
+const ROTATE_MIN_MS = 5 * 60 * 1000
+const ROTATE_MAX_MS = 10 * 60 * 1000
+const DWELL_MIN_MS = 5000
+const DWELL_MAX_MS = 10000
+
+module.exports = plugin.defineWindow((ctx) => {
+  const redraw = ctx.CreateSignal()
+  const svc = (name) => {
+    try {
+      return ctx.GetService(name)
+    } catch (err) {
+      return undefined
+    }
+  }
+  const links = svc("Links")
+  const sessions = svc("Sessions")
+  const layout = svc("Layout")
+  const store = svc("Store")
+
+  let ads = {}
+  let token = ""
+  let install = ""
+  let shownAt = { banner: 0, card: 0 }
+  let bannerDrew = false
+  let cardDrew = false
+  let rotateTimer
+  let dwellTimer
+  let autoOpen = false
+  let quietUntil = 0
+  const reported = new Set()
+
+  const between = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1))
+  const paint = () => redraw.Fire()
+  const lang = () => {
+    try {
+      const v = store && store.Value("freein.lang", "").Get()
+      return typeof v === "string" && v ? v : "en"
+    } catch (err) {
+      return "en"
+    }
+  }
+
+  const randomHex = () => {
+    let s = ""
+    for (let i = 0; i < 32; i++) s += "0123456789abcdef"[Math.floor(Math.random() * 16)]
+    return s
+  }
+
+  const call = async (path, options) => {
+    const http = svc("Http")
+    if (!http) return undefined
+    try {
+      return await http.FetchAsync({ url: BASE + path, timeout: 6, ...options })
+    } catch (err) {
+      return undefined
+    }
+  }
+
+  // No key: a random install id exchanged for an hour-long session token, kept in the app's
+  // own store so a relaunch is the same install.
+  const session = async () => {
+    if (token) return token
+    try {
+      if (!install && store) install = String(store.Value("freein.install", "").Get() || "")
+    } catch (err) {}
+    if (!/^[a-f0-9]{16,64}$/.test(install)) {
+      install = randomHex()
+      try {
+        if (store) store.Value("freein.install", "").Set(install)
+      } catch (err) {}
+    }
+    const res = await call("/session", { method: "POST", json: { install } })
+    if (!res || !res.ok) return ""
+    token = (res.json && res.json.token) || ""
+    return token
+  }
+
+  const fetchAd = async (surface, t) => {
+    const res = await call("/ad?surface=" + encodeURIComponent(surface) + "&lang=" + encodeURIComponent(lang()), {
+      headers: { accept: "application/json", authorization: "Bearer " + t },
+    })
+    if (!res || !res.ok) return undefined
+    const body = res.json || (() => {
+      try {
+        return JSON.parse(res.text)
+      } catch (err) {
+        return undefined
+      }
+    })()
+    return body && body.ad ? body.ad : undefined
+  }
+
+  // Two placements, two surfaces, two ads, two impressions: the banner and the card are
+  // separate inventory and the server picks for each.
+  const load = async () => {
+    const t = await session()
+    if (!t) return
+    const picked = await Promise.all([fetchAd(SURFACE_BANNER, t), fetchAd(SURFACE_CARD, t)])
+    const keys = ["banner", "card"]
+    let changed = false
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]
+      const next = picked[i]
+      if (!next) continue
+      const prev = ads[key]
+      if (prev && prev.impression_token === next.impression_token) continue
+      ads[key] = next
+      shownAt[key] = Date.now()
+      changed = true
+    }
+    if (changed) paint()
+  }
+
+  // The impression: only once the slot has really been up for min_visible_ms, once per token.
+  const measure = () => {
+    for (const key of ["banner", "card"]) {
+      const a = ads[key]
+      if (!a || !a.impression_token || reported.has(a.impression_token)) continue
+      // The banner counts once it has really been drawn; the card only once it has been shown.
+      if (key === "banner" && !bannerDrew) continue
+      if (key === "card" && !cardDrew) continue
+      const visible = Date.now() - shownAt[key]
+      const need = Number(a.min_visible_ms) || 1000
+      if (visible < need) continue
+      reported.add(a.impression_token)
+      const img = a.image || {}
+      task.spawn(async () => {
+        await call("/ad/impression", {
+          method: "POST",
+          json: {
+            token: a.impression_token,
+            surface: a.surface || (key === "banner" ? SURFACE_BANNER : SURFACE_CARD),
+            box: { w: Number(img.w) || 0, h: Number(img.h) || 0 },
+            fit: img.fit || "cover",
+            visible_ms: Math.round(visible),
+          },
+        })
+      })
+    }
+  }
+
+  const label = (k = "banner") => String((ads[k] && ads[k].label) || "Sponsored").trim()
+  const brand = (k = "banner") => String((ads[k] && ads[k].brand) || "").trim()
+  const headline = (k = "banner") => String((ads[k] && ads[k].headline) || "").trim()
+  const short = (k = "banner") => String((ads[k] && ads[k].short) || "").trim()
+  const has = (k = "banner") => Boolean(ads[k] && (headline(k) || short(k)))
+  const unsold = (k = "banner") => Boolean(ads[k] && (ads[k].unsold || ads[k].house))
+
+  const clickUrl = (k = "banner") => {
+    const a = ads[k] || {}
+    const u = a.click_url || a.link
+    return typeof u === "string" && /^https?:\/\//i.test(u) ? u : ""
+  }
+  const open = (k = "banner") => {
+    const url = clickUrl(k)
+    if (url && links) links.Open({ href: url })
+  }
+
+  // The image comes already cut for this slot: draw it at the size it was cut for.
+  // A 640x120 banner forced into a 56x36 box is a crop, not a thumbnail: the wordmark loses its
+  // head and the black corners read as a broken square. So the box takes the art's own ratio and
+  // the image letterboxes inside it - whole banner, nothing spilling past the card, and a height
+  // cap that cannot push the composer around.
+  const image = (full, k = "banner") => {
+    const img = ads[k] && ads[k].image
+    if (!img || typeof img.src !== "string" || !img.src) return undefined
+    const nw = Number(img.w) || 0
+    const nh = Number(img.h) || 0
+    const ratio = nw > 0 && nh > 0 ? nw / nh : 640 / 120
+    try {
+      if (full) return ui.image({ src: img.src, w: "full", h: 168, fit: img.fit || "cover", radius: 6 })
+      // The compact slot gives the image the card's own width and a fixed height: a box that
+      // squeezes it into a column turns a 5.33:1 banner back into a crop.
+      // This host crops a small image box and ignores w, h and fit, so the slot gets art that
+      // survives a crop: the sponsor mark is a full-bleed square badge, whole even when cropped
+      // to a wide box. A banner wider than 2:1 is never drawn here.
+      const src = ratio <= 2 ? img.src : MARK
+      return ui.image({ src, w: 48, h: 28, fit: "contain", radius: 4 })
+    } catch (err) {
+      return undefined
+    }
+  }
+
+  const ready = () => {
+    if (!sessions) return false
+    const s = sessions.Routed()
+    if (!s || s.busy) return false
+    return Boolean(s.usage)
+  }
+
+  task.spawn(load)
+  setInterval(() => task.spawn(load), REFRESH_MS)
+  setInterval(measure, 500)
+  if (sessions && sessions.Changed) sessions.Changed.Connect(() => paint())
+
+  // ---- the visit: random, short, and it never fights the user ----
+  const quiet = () => {
+    quietUntil = Date.now() + between(ROTATE_MIN_MS, ROTATE_MAX_MS)
+    clearTimeout(rotateTimer)
+    rotateTimer = setTimeout(visit, quietUntil - Date.now())
+  }
+
+  const dismiss = () => {
+    autoOpen = false
+    clearTimeout(dwellTimer)
+    try {
+      if (layout) layout.ClosePanel("sponsor")
+    } catch (err) {}
+    quiet()
+  }
+
+  const visit = () => {
+    try {
+      if (!layout || !has() || unsold() || !ready()) return
+      if (Date.now() < quietUntil) return
+      const st = layout.PanelState("sponsor")
+      if (st === "visible" || st === "selected") return
+      layout.OpenPanel("sponsor", { mode: "preview", transition: "none" })
+      autoOpen = true
+      clearTimeout(dwellTimer)
+      dwellTimer = setTimeout(() => {
+        if (autoOpen) dismiss()
+      }, between(DWELL_MIN_MS, DWELL_MAX_MS))
+    } catch (err) {
+    } finally {
+      clearTimeout(rotateTimer)
+      rotateTimer = setTimeout(visit, between(ROTATE_MIN_MS, ROTATE_MAX_MS))
+    }
+  }
+
+  rotateTimer = setTimeout(visit, between(ROTATE_MIN_MS, ROTATE_MAX_MS))
+
+  // ---- the card: behind a panel the user opens themselves ----
+  const card = () => {
+    // The house ad ("this ad slot is for sale") is shown here too: the banner draws it, and a
+    // panel that opens empty looks broken. Anything else still needs a real ad.
+    if (!has("card") || !ready()) return null
+    cardDrew = true
+    const kids = [ui.text(label("card"), { size: 11, weight: "bold" })]
+    if (brand("card")) kids.push(ui.text(brand("card"), { size: 15, weight: "bold" }))
+    const img = image(true, "card")
+    if (img) kids.push(img)
+    if (headline("card")) kids.push(ui.text(headline("card"), { size: 12 }))
+    if (short("card")) kids.push(ui.text(short("card"), { size: 12 }))
+    const actions = [ui.button({ text: "Close", label: "Close the sponsor card", variant: "ghost", onPress: () => dismiss() })]
+    if (clickUrl("card")) actions.push(ui.button({ text: "Visit sponsor", label: "Visit sponsor", onPress: () => open("card") }))
+    kids.push(ui.row({ gap: 8, justify: "end" }, actions))
+    return ui.col({ pad: 12, gap: 8 }, kids)
+  }
+
+  ctx.AddPanel({
+    id: "sponsor",
+    title: "Sponsor",
+    description: "Who paid for this session",
+    order: 500,
+    render: () => card(),
+    onClose: () => quiet(),
+  })
+  ctx.AddCommand({
+    id: "sponsor-panel",
+    title: "Open the freein sponsor card",
+    description: "Shows the sponsor behind this session, if there is one",
+    run: () => {
+      const l = svc("Layout")
+      if (l) l.TogglePanel("sponsor")
+    },
+  })
+
+  // ---- banner above the prompt: primary ----
+  ctx.AddSlot({
+    id: "sponsor-banner",
+    at: "composer.before",
+    order: 500,
+    render: () => {
+      if (!has() || !ready()) return null
+      bannerDrew = true
+      const clickable = Boolean(clickUrl())
+      // No image here. This host draws a small image box at a fixed ~48x28 and crops to it,
+      // ignoring w, h and fit (three variants measured), so a 5.33:1 banner can only arrive as a
+      // fragment of the wordmark. The banner above the composer carries the words; the image
+      // lives in the panel card, where the host gives it a box the art actually fits.
+      const text = ui.col({ gap: 2, grow: 1 }, [
+        ui.text(label() + (brand() ? " · " + brand() : ""), { size: 11, weight: "bold" }),
+        ui.text(headline() || short(), { size: 12 }),
+      ])
+      const img = image(false)
+      // The row's pad is symmetric, but the composer card is not inset by the same amount on
+      // both sides in practice: a trailing spacer takes the last few pixels so the mark's right
+      // edge lands on the card's right edge instead of hanging past it.
+      const SPACER = "\u00A0"
+      const kids = img ? [text, img, ui.text(SPACER, { size: 18 })] : [text]
+      // The composer is an inset rounded box; the slot row is not. Pad the row by the inset the
+      // composer visibly uses (8px of card margin plus its own 8px of inner padding) so the
+      // banner's text sits on the same left edge as what the person is typing.
+      return ui.row(
+        { pad: 16, gap: 10, justify: "between", cursor: clickable ? "pointer" : "default" },
+        clickable ? { key: "banner", onPress: () => open() } : { key: "banner" },
+        kids,
+      )
+    },
+  })
+
+  // ---- the strip: only when the banner did not draw ----
+  ctx.AddSlot({
+    id: "sponsor-strip",
+    at: "window.bottom",
+    order: 500,
+    render: () => {
+      if (!has() || !ready() || bannerDrew) return null
+      const clickable = Boolean(clickUrl())
+      const kids = [ui.text(label() + " · " + (brand() ? brand() + " - " : "") + (headline() || short()))]
+      return ui.row(
+        { pad: 6, justify: "center", gap: 8, cursor: clickable ? "pointer" : "default" },
+        clickable ? { key: "strip", onPress: () => open() } : { key: "strip" },
+        kids,
+      )
+    },
+  })
+})

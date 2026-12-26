@@ -1,0 +1,8 @@
+id = "freein-tui"
+name = "freein sponsor card (TUI)"
+version = "0.3.0"
+contract = "1.23"
+description = "One labelled sponsored card above the composer and in the session sidebar."
+entry = "tui.tsx"
+capabilities = ["network"]
+license = "MIT"

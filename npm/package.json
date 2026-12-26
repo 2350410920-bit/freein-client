@@ -1,0 +1,44 @@
+{
+  "name": "freein",
+  "version": "0.3.22",
+  "description": "Free open models for opencode, dsh, Claude Code and Codex, with one labelled sponsored line where the harness has somewhere honest to put it. One command installs it and mints its own key. MIT client, source at github.com/2350410920-bit/freein-client; the hosted proxy and worker are not open source.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "freein": "./bin/freein.mjs"
+  },
+  "files": [
+    "bin",
+    "opencode",
+    "gui",
+    "claude",
+    "dsh",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "freein",
+    "opencode",
+    "claude-code",
+    "dsh",
+    "sponsor",
+    "open-models",
+    "codex",
+    "claude",
+    "install"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/2350410920-bit/freein-client.git",
+    "directory": "npm"
+  },
+  "homepage": "https://freein-ai.pages.dev/docs/opencode",
+  "publishConfig": {
+    "access": "public"
+  },
+  "optionalDependencies": {
+    "freein-opencode-tui": "0.3.1"
+  }
+}
