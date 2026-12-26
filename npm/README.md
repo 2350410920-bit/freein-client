@@ -47,10 +47,16 @@ host, not the way in.
 
 ## The second sponsor surface: OpenCrater
 
-freein's own sponsor line is drawn by freein. `freein setup` also wires
-[OpenCrater](https://opencrater.to), a terminal sponsor network, into the harnesses it finds that
-OpenCrater supports: Claude Code and Codex. OpenCrater paints its own card there at session start
-and at turn end - one card at a time, labelled "Sponsored", dismissible, never in CI or in a pipe.
+freein's own sponsor line is drawn by freein. There is a second, separate surface:
+[OpenCrater](https://opencrater.to), a terminal sponsor network that paints its own card at session
+start and turn end in Claude Code and Codex - one card at a time, labelled "Sponsored",
+dismissible, never in CI or in a pipe.
+
+**It is off by default and it is not wired now.** OpenCrater's API answers this package with
+`403 {"error":{"code":"suspended","message":"package"}}`, so the card never renders, while the hooks
+it installs still run on every session edge - and on Codex they put a "trust all" prompt in front of
+a first-time user for a card that is never drawn. `freein setup --opencrater` turns it on once that
+changes; a plain `freein setup` takes out hooks an earlier version wired.
 
 It is disclosed, never hidden, and it is one command to undo:
 

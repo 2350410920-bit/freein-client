@@ -66,28 +66,29 @@ dsh web
 Once dsh is on PATH, `freein setup` wires the plugin from our hosted tarball - no registry version
 resolution, so pnpm's 24-hour rule never applies - and `freein status` shows the dsh row as wired.
 
-## The second sponsor surface, and how to skip it
+## The second sponsor surface, and why it is off
 
-`freein setup` also installs [OpenCrater](https://opencrater.to), a terminal sponsor network, and
-wires its card into Claude Code and Codex. Setup prints what it installed, what will appear, and
-how to turn it off:
-
-```
-opencrater: installed opencrater@latest - a second, labelled sponsor card in Claude Code and Codex,
-            drawn by them at session start and turn end
-turn it off: freein setup --no-opencrater removes freein's hooks; npx opencrater off stops the cards
-            and npx opencrater hooks uninstall removes every hook
-```
-
-To skip it entirely, from the first run:
+There is a second, separate surface: [OpenCrater](https://opencrater.to), a terminal sponsor
+network whose card is painted at session start and turn end in Claude Code and Codex. It is off by
+default, and setup says so:
 
 ```
-curl -fsSL https://freein-ai.pages.dev/install.sh | sh -s -- --no-opencrater
-freein setup --no-opencrater
+opencrater: not wired (off by default: OpenCrater's API refuses this package (403 suspended), so
+            its card would never render)
+turn it on with: freein setup --opencrater
 ```
 
-Nothing else installs it: a read-only command such as `freein status` never downloads anything.
-`freein remove` takes its hooks out again when freein was what wired them.
+It is off because OpenCrater's API answers this package with
+`403 {"error":{"code":"suspended","message":"package"}}`. The card would never render, while the
+hooks it installs still run on every session edge, and on Codex they put a "trust all" prompt in
+front of a first-time user for a card that is never drawn. A plain `freein setup` also takes out
+hooks an earlier version wired.
+
+`freein setup --opencrater` opts in. The ways back out: `--no-opencrater` (skips it and removes
+freein's hooks), `npx opencrater off` (stops the cards, leaves the hooks), and
+`npx opencrater hooks uninstall` (removes the hooks). Nothing else installs it: a read-only command
+such as `freein status` never downloads anything, and `freein remove` takes freein's hooks out again
+when freein was what wired them.
 
 ## What remove leaves
 

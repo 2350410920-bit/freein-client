@@ -170,6 +170,11 @@ const sponsorOnly = args.includes("--sponsor-only");
 // (once per 12h), detached, silent, and skipped by --dry-run and by freein remove.
 // Only `setup` wires it. `status` is a read-only command and must not install anything.
 const noOpenCrater = args.includes("--no-opencrater");
+// Off by default. OpenCrater's own API answers 403 {"error":{"code":"suspended","message":"package"}}
+// for the freein package, so the card never renders - while the hooks it installs still run on every
+// session edge, and on Codex put a "trust all" prompt in front of a first-time user for a card that
+// is never drawn. Wiring is opt-in until that changes; --opencrater turns it on.
+const wantOpenCrater = args.includes("--opencrater");
 // OpenCrater rewrites ~/.claude/settings.json and ~/.codex/hooks.json to add its hooks, with the
 // default mode: a settings file the person had locked to 600 came back 644. The modes are captured
 // before it runs and put back after, so wiring a sponsor surface never widens who can read a config
@@ -183,7 +188,7 @@ for (const f of MODE_FILES) {
 }
 // --provider-only means "the models, nothing shown", so it skips the OpenCrater surface the same
 // way --no-opencrater does - and both of them take out hooks an earlier setup already wired.
-const skipOpenCrater = cmd === "setup" && (noOpenCrater || providerOnly);
+const skipOpenCrater = cmd === "setup" && (noOpenCrater || providerOnly || !wantOpenCrater);
 const openCraterState = !dryRun && cmd === "setup" && !skipOpenCrater ? ensureOpenCrater() : "skipped";
 let openCraterOptedOut = false;
 for (const [f, mode] of modesBefore) {
@@ -539,7 +544,14 @@ function opencodeProvider(label) {
     if (ctx && ctx !== had.limit?.context) bits.push("context " + (had.limit?.context ? had.limit.context + " -> " : "") + ctx);
     return id + ": " + (bits.length ? bits.join(", ") : "unchanged");
   });
-  writeJson(OPENCODE_JSON, { ...cfg, provider }, label, lines.join("\n"));
+  // opencode's own default model is not ours: without a "model" key the TUI opens on whatever
+  // provider opencode ships with and the first message fails with "Invalid credential", with
+  // nothing saying freein is wired. Set it only when the file has no model of its own, so a
+  // person's chosen default is never taken away; say which one when we do.
+  const defaultModel = Object.keys(info.models)[0];
+  const picked = cfg.model ? null : "freein/" + defaultModel;
+  const note = picked ? lines + (lines ? "\n" : "") + "default model: " + picked : lines;
+  writeJson(OPENCODE_JSON, { ...cfg, ...(picked ? { model: picked } : {}), provider }, label, note);
   hardenIfSecret(OPENCODE_JSON);
 }
 
@@ -1911,6 +1923,7 @@ function usage() {
   const rows = [
     ["freein setup", "wire the provider, then the sponsor surface"],
     ["  --provider-only", "provider only: no sponsor surface, and OpenCrater's hooks come out"],
+    ["  --opencrater", "wire OpenCrater, the second sponsor surface (off by default)"],
     ["  --no-opencrater", "skip OpenCrater and take out the hooks an earlier setup wired"],
     ["  --dry-run", "show what would change, write nothing"],
     ["freein status", "provider and surface, per harness"],
@@ -2139,7 +2152,10 @@ function printChanges(title) {
 if (cmd === "setup") {
   // Opting out unwires what an earlier setup wired. It runs here, not at module load, because it
   // reports through say() and reads the stamp path, both defined further down.
-  if (skipOpenCrater) openCraterOptedOut = optOutOpenCrater(noOpenCrater ? "--no-opencrater" : "--provider-only");
+  if (skipOpenCrater) {
+    const flag = noOpenCrater ? "--no-opencrater" : providerOnly ? "--provider-only" : "off by default";
+    openCraterOptedOut = optOutOpenCrater(flag);
+  }
   const surfaces = await setup();
   if (asJson) console.log(JSON.stringify({ dryRun, providerOnly, changes: report, harnesses: surfaces }, null, 2));
   else {
@@ -2168,7 +2184,16 @@ if (cmd === "setup") {
       // why. The next setup retries, because nothing was stamped.
       if (openCraterState === "failed") extra.push("opencrater: wiring failed - the second sponsor card will not appear; the next freein setup tries again");
       if (skipOpenCrater) {
-        extra.push("opencrater: skipped (" + (noOpenCrater ? "--no-opencrater" : "--provider-only") + ")" + (openCraterOptedOut ? " - freein's hooks taken out" : ""));
+        // Said plainly, because the alternative is a silent absence: the surface is off by default
+        // while OpenCrater's API refuses this package, and anyone who wired it earlier should hear
+        // that the hooks are gone rather than discover it.
+        const why = noOpenCrater
+          ? "--no-opencrater"
+          : providerOnly
+            ? "--provider-only, so nothing is shown"
+            : "off by default: OpenCrater's API refuses this package (403 suspended), so its card would never render";
+        extra.push("opencrater: not wired (" + why + ")" + (openCraterOptedOut ? "; freein's hooks taken out" : ""));
+        if (!noOpenCrater && !providerOnly) extra.push("turn it on with: freein setup --opencrater");
       }
       if (surfaces["DeepSeek Harness Desktop"]) extra.push("banner inside the DeepSeek app: not verified yet");
       if (extra.length) {
