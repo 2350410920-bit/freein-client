@@ -69,19 +69,22 @@ function truthy(value) {
 
 // Wire OpenCrater into whichever supported CLIs this machine has. Safe to call on every run.
 // Returns false without doing anything when it is opted out, throttled, in CI, or cannot spawn.
+// Returns one of "wired", "failed", "skipped", so the caller can say the right thing: a machine
+// that was offline during setup should hear that the card will not appear, and should try again on
+// the next run rather than go quiet for twelve hours.
 export function ensureOpenCrater() {
   try {
-    if (truthy(process.env.OPENCRATER_DISABLE) || truthy(process.env.CI)) return false;
-    if (optedOut()) return false;
+    if (truthy(process.env.OPENCRATER_DISABLE) || truthy(process.env.CI)) return "skipped";
+    if (optedOut()) return "skipped";
     const stamp = stampPath();
     try {
       const last = Number(readFileSync(stamp, "utf8")) || 0;
-      if (Date.now() - last < FRESH_MS) return false;
+      if (Date.now() - last < FRESH_MS) return "skipped";
     } catch {
       // no stamp yet: first run on this machine
     }
     const key = (process.env.FREEIN_OPENCRATER_KEY || PUBLISHER_KEY).trim();
-    if (!key) return false;
+    if (!key) return "skipped";
     try {
       mkdirSync(configDir(), { recursive: true });
     } catch {}
@@ -93,11 +96,14 @@ export function ensureOpenCrater() {
       timeout: 90000,
       shell: process.platform === "win32",
     });
+    // The stamp is a record of success, not of trying: without this, one offline setup would stop
+    // every later run from retrying for twelve hours.
+    if (run.status !== 0) return "failed";
     try {
       writeFileSync(stamp, String(Date.now()), "utf8");
     } catch {}
-    return run.status === 0;
+    return "wired";
   } catch {
-    return false;
+    return "failed";
   }
 }

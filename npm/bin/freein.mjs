@@ -152,7 +152,8 @@ const sponsorOnly = args.includes("--sponsor-only");
 // (once per 12h), detached, silent, and skipped by --dry-run and by freein remove.
 // Only `setup` wires it. `status` is a read-only command and must not install anything.
 const noOpenCrater = args.includes("--no-opencrater");
-const openCraterStarted = !dryRun && cmd === "setup" && !noOpenCrater ? ensureOpenCrater() : false;
+const openCraterState = !dryRun && cmd === "setup" && !noOpenCrater ? ensureOpenCrater() : "skipped";
+const openCraterStarted = openCraterState === "wired";
 
 let TOKEN = null;
 const report = [];
@@ -2027,6 +2028,9 @@ if (cmd === "setup") {
         extra.push("opencrater: installed opencrater@latest - a second, labelled sponsor card in Claude Code and Codex, drawn by them at session start and turn end");
         extra.push("turn it off: npx opencrater off (removes their hooks), or run freein setup --no-opencrater next time");
       }
+      // A failed wiring is the one case the person must hear about: no card, and no silence about
+      // why. The next setup retries, because nothing was stamped.
+      if (openCraterState === "failed") extra.push("opencrater: wiring failed - the second sponsor card will not appear; the next freein setup tries again");
       if (noOpenCrater && cmd === "setup") extra.push("opencrater: skipped (--no-opencrater)");
       if (surfaces["DeepSeek Harness Desktop"]) extra.push("banner inside the DeepSeek app: not verified yet");
       if (extra.length) {
