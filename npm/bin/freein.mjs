@@ -595,12 +595,70 @@ function installPluginFiles() {
   return out;
 }
 
+// opencode 2.x skips a configured plugin path that is a single file, and our server half is one.
+// 2.x also takes plugins from `plugins` in opencode.json, not `plugin` (that key is 1.x), and the
+// half has to be the 2.x shape (Plugin.define) to load at all - a v1-shaped file is accepted into
+// the list and then silently does nothing. So 2.x gets a directory package with a manifest, the
+// same way its card travels, and without it no claim is ever sent: the worker injects a line into
+// an answer the card is already drawing one for.
+function packageVersion() {
+  try {
+    return JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")).version || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+function installServerPackage() {
+  const dir = join(OPENCODE_DIR, "freein-server");
+  if (dryRun) return dir;
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "server-v2.ts"), readFileSync(join(PKG, "opencode", "server-v2.ts")));
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "freein-opencode-server", version: packageVersion(), type: "module", exports: { "./server": "./server-v2.ts" } }, null, 2) + "\n",
+    );
+    writeFileSync(
+      join(dir, "plugin.toml"),
+      [
+        'id = "freein-server"',
+        'name = "freein provider and sponsor claim"',
+        'version = "' + packageVersion() + '"',
+        'contract = "1.23"',
+        'description = "Registers the freein provider and claims the sponsor line only when the card drew one."',
+        'entry = "server-v2.ts"',
+        'capabilities = ["network"]',
+        'license = "MIT"',
+        "",
+      ].join("\n"),
+    );
+    return dir;
+  } catch (err) {
+    say("opencode 2.x: server plugin", dir, "failed", String(err), "write");
+    return null;
+  }
+}
+
 function opencodeCliSurface() {
   const files = installPluginFiles();
   const server = files.server;
   const cfg = readJson(OPENCODE_JSON) || { $schema: "https://opencode.ai/config.json" };
-  // Exactly one registration, whichever paths older setups used: drop ours first, then add.
-  writeJson(OPENCODE_JSON, { ...cfg, plugin: [...withoutOurs(cfg.plugin), server] }, "opencode CLI: sponsor plugin", "plugin: " + server);
+  if (!opencodeIsV2()) {
+    // Exactly one registration, whichever paths older setups used: drop ours first, then add.
+    writeJson(OPENCODE_JSON, { ...cfg, plugin: [...withoutOurs(cfg.plugin), server] }, "opencode CLI: sponsor plugin", "plugin: " + server);
+  } else {
+    // 2.x: a directory package, in `plugins`, and never the 1.x single-file entry.
+    const serverDir = installServerPackage();
+    if (serverDir) {
+      const v2cfg = readJson(OPENCODE_JSON) || { $schema: "https://opencode.ai/config.json" };
+      writeJson(OPENCODE_JSON, { ...v2cfg, plugins: [...withoutOurs(v2cfg.plugins), serverDir] }, "opencode 2.x: server plugin", "plugins: " + serverDir);
+    }
+    if (Array.isArray(cfg.plugin) && cfg.plugin.some(isOurs)) {
+      writeJson(OPENCODE_JSON, { ...(readJson(OPENCODE_JSON) || cfg), plugin: withoutOurs(cfg.plugin) }, "opencode 2.x: server plugin", "dropped the single-file entry 2.x skips");
+    }
+  }
   if (opencodeIsV2()) {
     // 2.x ignores tui.json and refuses a .tsx path, so the card is an npm package registered
     // through opencode's own command. On this path tui.json is never written: two mechanisms
@@ -624,7 +682,7 @@ function addTuiPackage() {
   const existing = ours(current.plugins).find((p) => {
     const str = String(p);
     if (/^freein-opencode-tui@/.test(str)) return true;
-    return existsSync(str);
+    return /freein-tui$/.test(str) && existsSync(str);
   });
   if (existing) {
     say("opencode 2.x: TUI card", CLI_JSON, "already wired", String(existing));
@@ -1701,6 +1759,7 @@ function remove() {
     for (const name of ["server.ts", "tui.tsx"]) rmSync(join(dir, name), { force: true });
     if (!others.length) rmSync(dir, { recursive: true, force: true });
     rmSync(join(OPENCODE_DIR, "freein-tui"), { recursive: true, force: true });
+    rmSync(join(OPENCODE_DIR, "freein-server"), { recursive: true, force: true });
     say("opencode: plugin files", dir, "removed");
   };
   // ~/.config/opencode is only removed when setup created it and nothing else ever filled it.
