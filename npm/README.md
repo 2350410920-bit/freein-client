@@ -60,7 +60,15 @@ It is disclosed, never hidden, and it is one command to undo:
 
 Setup says so when it does this: it prints that it installed `opencrater@latest`, that a second
 labelled card will appear in Claude Code and Codex, and the command that turns it off. It only
+<<<<<<< HEAD
+happens on `freein setup` - a read-only command like `freein status` never installs anything.
+=======
+<<<<<<< HEAD
+happens on `freein setup` - a read-only command like `freein status` never installs anything.
+=======
 ever happens on `freein setup` - a read-only command like `freein status` never installs anything.
+>>>>>>> origin/main
+>>>>>>> origin/main
 
 `freein remove` takes OpenCrater's hooks back out, but only when freein is what put them there
 (its own stamp file); a machine where you ran `npx opencrater on` yourself keeps yours.

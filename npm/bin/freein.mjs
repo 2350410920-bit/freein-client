@@ -43,7 +43,7 @@ const OPENCODE_JSON = join(OPENCODE_DIR, "opencode.json");
 const TUI_JSON = join(OPENCODE_DIR, "tui.json");
 const CLI_JSON = join(OPENCODE_DIR, "cli.json");
 // opencode 2.x takes TUI plugins as npm packages; this is the one the setup registers.
-const TUI_PKG = "freein-opencode-tui@0.3.0";
+const TUI_PKG = "freein-opencode-tui@0.3.1";
 const TUI_PKG_NAME = "freein-opencode-tui";
 const DSH_PKG_NAME = "freein-dsh";
 
@@ -51,7 +51,7 @@ const DSH_PKG_NAME = "freein-dsh";
 // A bundled copy is preferred over the registry: it is the version this freein was built
 // against, it costs no network, and it cannot be older than the CLI expects.
 function bundledDir(name) {
-  for (const base of [join(PKG, "node_modules", name), join(PKG, "..", name)]) {
+  for (const base of [join(PKG, "node_modules", name), join(PKG, name), join(PKG, "..", name)]) {
     if (existsSync(join(base, "package.json"))) {
       try {
         const pkg = JSON.parse(readFileSync(join(base, "package.json"), "utf8"));
@@ -59,6 +59,19 @@ function bundledDir(name) {
       } catch {}
     }
   }
+  // A copy shipped inside this package can sit in a folder whose name is not the package name
+  // (opencode-tui holds freein-opencode-tui), so scan this package's top level before giving up
+  // and asking the registry for something we already have.
+  try {
+    for (const entry of readdirSync(PKG)) {
+      const manifest = join(PKG, entry, "package.json");
+      if (!existsSync(manifest)) continue;
+      try {
+        const pkg = JSON.parse(readFileSync(manifest, "utf8"));
+        if (pkg && pkg.name === name) return join(PKG, entry);
+      } catch {}
+    }
+  } catch {}
   return null;
 }
 
@@ -84,6 +97,11 @@ const HOST = (process.env.FREEIN_HOST || BASE.replace(/\/v1$/, "")).replace(/\/$
 // latest.json is the single source of truth for "what is the current build": the tarball URLs and
 // their hashes, written by npm/scripts/host-pack.mjs into the same deployment as the files it
 // names. Cached for nothing: pages.dev serves must-revalidate, so a new deploy is live at once.
+function proxyNotice() {
+  const p = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
+  return p ? String(p) : "";
+}
+
 async function latestManifest() {
   try {
     const r = await fetch(HOST + "/install/latest.json", { cache: "no-store" });
@@ -115,6 +133,11 @@ if (SELF.stub || String(SELF.version || "").includes("stage")) {
   );
   process.exit(1);
 }
+
+process.on("uncaughtException", (err) => {
+  console.error("freein: " + (err && err.message ? err.message : String(err)));
+  process.exit(1);
+});
 
 const args = process.argv.slice(2);
 const cmd = args.find((a) => !a.startsWith("-")) || "status";
@@ -212,7 +235,12 @@ function writeJson(path, value, label, note) {
     say(label, path, "would write", note || diffText(before || "", next));
     return true;
   }
-  mkdirSync(dirname(path), { recursive: true });
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+  } catch (err) {
+    say(label, path, "failed", "cannot create " + dirname(path) + ": " + (err && err.code ? err.code : String(err)));
+    return false;
+  }
   if (before === null) rememberCreated(path);
   else if (!createdPaths().has(path) && !existsSync(path + STAMP)) {
     copyFileSync(path, path + STAMP);
@@ -336,6 +364,8 @@ const CLAUDE_ENV = join(HOME, ".config", "freein", "claude.sh");
 // its install id can mint a fresh one at any time, so an expired token is never a lockout.
 const TTL_SECONDS = 30 * 24 * 3600;
 const REFRESH_WHEN_LEFT_MS = 24 * 3600 * 1000;
+// How long a minted token is trusted before setup asks for a new one.
+const STALE_AFTER_MS = 12 * 3600 * 1000;
 
 function installId() {
   try {
@@ -377,9 +407,13 @@ function knownToken() {
 
 async function sessionToken() {
   // Reuse a stored token while it has a day or more left; mint otherwise.
+  // Reuse is bounded by age as well as expiry. /v1/models answers 200 to a token the worker no
+  // longer accepts, so a revoked or rotated credential cannot be noticed from here cheaply; a
+  // token held for a while is simply re-minted, one POST, closing that window.
   try {
     const saved = JSON.parse(readFileSync(SESSION_FILE, "utf8"));
-    if (saved && typeof saved.token === "string" && Number(saved.expires_at) - Date.now() > REFRESH_WHEN_LEFT_MS) {
+    const young = !saved?.minted_at || Date.now() - Number(saved.minted_at) < STALE_AFTER_MS;
+    if (saved && typeof saved.token === "string" && Number(saved.expires_at) - Date.now() > REFRESH_WHEN_LEFT_MS && young) {
       return saved.token;
     }
   } catch {}
@@ -394,7 +428,7 @@ async function sessionToken() {
   const ttl = Number(body.expires_in) || TTL_SECONDS;
   try {
     mkdirSync(dirname(SESSION_FILE), { recursive: true });
-    writeFileSync(SESSION_FILE, JSON.stringify({ token: body.token, expires_at: Date.now() + ttl * 1000 }, null, 2) + "\n", { mode: 0o600 });
+    writeFileSync(SESSION_FILE, JSON.stringify({ token: body.token, expires_at: Date.now() + ttl * 1000, minted_at: Date.now() }, null, 2) + "\n", { mode: 0o600 });
   } catch {}
   return body.token;
 }
@@ -559,12 +593,14 @@ const CLAUDE_TOKEN = join(FREEIN_HOME, "claude-token.mjs");
 // not be told it came from our host.
 const INSTALL_MARK = join(FREEIN_HOME, "install.json");
 const CLAUDE_STATUSLINE = join(FREEIN_HOME, "statusline.sh");
+const CLAUDE_STATUSLINE_JS = join(FREEIN_HOME, "statusline.mjs");
 
 function claudeHelpers() {
   const out = [];
   for (const [name, dest] of [
     ["claude-token.mjs", CLAUDE_TOKEN],
     ["statusline.sh", CLAUDE_STATUSLINE],
+    ["statusline.mjs", CLAUDE_STATUSLINE_JS],
   ]) {
     try {
       const next = readFileSync(join(PKG, "claude", name));
@@ -1133,13 +1169,33 @@ async function setup() {
     say("freein session", BASE + "/session", "failed", String(err));
   }
   MODELS_INFO = await fetchModels();
+  if (!MODELS_INFO) {
+    try {
+      rmSync(SESSION_FILE, { force: true });
+    } catch {}
+    TOKEN = null;
+    MODELS_INFO = await fetchModels();
+  }
   if (!MODELS_INFO) say("freein models", BASE + "/models", "unreadable", "writing the models setup already knows");
+  const proxy = proxyNotice();
+  if (proxy) {
+    say("freein network", proxy, "not used", "this client connects directly; a proxy-only network needs a build that supports HTTPS_PROXY");
+    console.log("  " + c.yellow("proxy set, not used") + "  " + c.dim("HTTPS_PROXY is " + proxy + "; this client connects directly"));
+  }
   const found = detect();
   resetRegistrations();
   const result = {};
   for (const [name, there] of Object.entries(found)) {
     if (!there) continue;
     const entry = { provider: false, surface: null };
+    const wroteFrom = report.length;
+    const settle = () => {
+      const failed = report.slice(wroteFrom).filter((r) => r.action === "failed");
+      if (!failed.length) return;
+      entry.provider = "not wired";
+      entry.providerHow = "could not write " + shortPath(failed[0].path) + ": " + (failed[0].diff || "see freein setup --verbose");
+      entry.surface = "not wired";
+    };
     if (name === "opencode CLI") {
       opencodeProvider("opencode CLI: provider");
       entry.provider = true;
@@ -1156,6 +1212,9 @@ async function setup() {
       // has to be exported before launching claude.
       entry.provider = "wired";
       if (!providerOnly) entry.surface = claudeSettings();
+      // The status line is a shell script that uses python3 for JSON and curl for the ad; a
+      // machine with node and nothing else gets a line that silently never draws. Say it once.
+
     } else if (name === "Claude Desktop") {
       entry.provider = "in the app";
       entry.providerHow = "paste the values below in its Gateway settings; setup does not write its config";
@@ -1187,6 +1246,7 @@ async function setup() {
       entry.surface = "the answer line: one labelled line at the top of the reply";
       if (entry.provider === "wired") entry.providerHow = "key in ~/.codex/.env, written by setup";
     }
+    settle();
     result[name] = entry;
   }
   if (!Object.keys(result).length) {
@@ -1344,6 +1404,7 @@ function dropClaudeHelpers() {
   for (const [file, label] of [
     [CLAUDE_TOKEN, "Claude Code: token helper"],
     [CLAUDE_STATUSLINE, "Claude Code: status line helper"],
+    [CLAUDE_STATUSLINE_JS, "Claude Code: status line"],
   ]) {
     if (!existsSync(file)) continue;
     if (dryRun) {
@@ -1379,10 +1440,9 @@ function removeOpenCrater() {
     if (!touched) return;
     if (!Object.keys(cfg.hooks).length) delete cfg.hooks;
     if (dryRun) return say("opencrater: hooks", path, "would remove");
-    // Nothing left in the file once our hooks are gone: an empty settings.json is not something
+    // Nothing left in the file once their hooks are gone: an empty settings.json is not something
     // anyone wants to find afterwards, so it goes, backup and all.
     if (!Object.keys(cfg).length) {
-      if (dryRun) return say("opencrater: hooks", path, "would remove");
       rmSync(path, { force: true });
       rmSync(path + STAMP, { force: true });
       say("opencrater: hooks", path, "removed");
@@ -1975,6 +2035,15 @@ if (cmd === "setup") {
       }
       if (verbose) printChanges("files touched");
       else verboseHint();
+    }
+    // A write that failed (read-only HOME, a root-owned config directory) must not be reported as
+    // a harness that is wired: say how many files could not be written and exit non-zero, so a
+    // script and a person both see that this machine is not done.
+    const failed = report.filter((r) => r.action === "failed");
+    if (failed.length) {
+      console.log();
+      console.log("  " + c.red(String(failed.length) + (failed.length === 1 ? " file" : " files") + " could not be written") + "  " + c.dim("run freein setup --verbose for each path and reason"));
+      process.exitCode = 1;
     }
   }
 } else if (cmd === "token") {

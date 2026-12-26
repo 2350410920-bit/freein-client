@@ -21,7 +21,9 @@ const HOST = (process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev").repl
 const INSTALL_FILE = join(HOME, ".freein", "install");
 const CACHE_FILE = join(HOME, ".cache", "freein", "claude-token.json");
 const TTL_SECONDS = 30 * 24 * 3600;
-const REUSE_LEFT_MS = 24 * 3600 * 1000;
+// The cached token is reused for an hour, not for its whole month: nothing here can see a 401,
+// so a token the worker invalidated would otherwise be handed out until its recorded expiry.
+const REUSE_LEFT_MS = 60 * 60 * 1000;
 
 function installId() {
   try {
