@@ -87,3 +87,17 @@ freein setup --no-opencrater
 
 Nothing else installs it: a read-only command such as `freein status` never downloads anything.
 `freein remove` takes its hooks out again when freein was what wired them.
+
+## What remove leaves
+
+`freein remove` takes out what setup wrote, per harness, and restores every file it replaced from
+its backup. One file stays behind: `~/.config/freein/install`, 32 hex characters at mode 600.
+
+It is the machine's install id, and it is there on purpose. freein sends it when it mints a session,
+so the endpoint counts one machine rather than a new one on every install, and a reinstall keeps the
+same identity instead of looking like a stranger. It is not a credential: it authenticates nothing,
+it is not tied to a person, and deleting it only makes the next install look like a different
+machine.
+
+Directories that setup created and remove emptied - `~/.claude`, `~/.codex`, `~/.config` - are left
+in place, because the harnesses themselves use them.
