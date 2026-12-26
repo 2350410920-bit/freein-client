@@ -31,10 +31,13 @@ stream_idle_timeout_ms = 60000
 
 `stream_idle_timeout_ms` bounds one thing: how long Codex waits for the next event once the stream
 is open. Measured on codex-cli 0.180.0 against an upstream that sends headers and then goes quiet,
-60000 ends the turn at 61s with `idle timeout waiting for SSE`. It does not bound the wait for
-response headers: the same upstream that accepts the request and never answers was still hanging
+60000 ends that attempt at 61s with `idle timeout waiting for SSE`. That is one attempt, not the
+whole wait: the block ships `stream_max_retries = 2`, so the same stall can take three attempts,
+about three minutes, before the error reaches you. It does not bound the wait for response
+headers either: the same upstream that accepts the request and never answers was still hanging
 when the test was cut off at 80s, and the retry settings do not help there. Treat it as the
-silent-stream bound after the stream opens, not as a promise that a stalled request fails fast.
+per-attempt silent-stream bound after the stream opens, not as a promise that a stalled request
+fails fast.
 
 `wire_api = "responses"` because freein serves `/v1/responses`. The old rule that only Codex 0.98
 and older could be wired at all no longer applies: every version that can be installed today uses
