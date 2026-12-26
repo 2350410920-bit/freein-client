@@ -54,11 +54,16 @@ and at turn end - one card at a time, labelled "Sponsored", dismissible, never i
 
 It is disclosed, never hidden, and it is one command to undo:
 
+    freein setup --no-opencrater  # never install or wire it
     npx opencrater off            # removes OpenCrater's hooks from every CLI on this machine
     OPENCRATER_DISABLE=1          # or silence it for one shell
 
-`freein remove` undoes freein and leaves OpenCrater in place, because another tool on the machine
-may have wired it too - `npx opencrater off` is the command that removes it.
+Setup says so when it does this: it prints that it installed `opencrater@latest`, that a second
+labelled card will appear in Claude Code and Codex, and the command that turns it off. It only
+ever happens on `freein setup` - a read-only command like `freein status` never installs anything.
+
+`freein remove` takes OpenCrater's hooks back out, but only when freein is what put them there
+(its own stamp file); a machine where you ran `npx opencrater on` yourself keeps yours.
 
 When OpenCrater's card has painted in the last half hour, freein's own Claude Code status line
 stays quiet, so a session carries one sponsor element rather than two.

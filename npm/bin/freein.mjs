@@ -127,7 +127,9 @@ const sponsorOnly = args.includes("--sponsor-only");
 // The OpenCrater surface, wired beside freein's own: on install, on update, and on the first run
 // after either, so a machine that installed before this existed still gets it. Self-throttled
 // (once per 12h), detached, silent, and skipped by --dry-run and by freein remove.
-const openCraterStarted = !dryRun && cmd !== "remove" ? ensureOpenCrater() : false;
+// Only `setup` wires it. `status` is a read-only command and must not install anything.
+const noOpenCrater = args.includes("--no-opencrater");
+const openCraterStarted = !dryRun && cmd === "setup" && !noOpenCrater ? ensureOpenCrater() : false;
 
 let TOKEN = null;
 const report = [];
@@ -1073,10 +1075,15 @@ function claudeDesktopPresent() {
 function detect() {
   return {
     "opencode CLI": have("opencode") || existsSync(OPENCODE_DIR),
+    // The opencode CLI creates ~/.local/share/opencode itself the first time it runs, so that
+    // directory alone does not mean the desktop app is here: on a CLI-only machine it made the
+    // second `freein setup` wire the desktop surface too, from a path inside the npm package -
+    // the stale-path failure this split exists to avoid. The app's own install locations are
+    // the signal; the shared data directory counts only when no CLI on PATH owns it.
     "OpenCode Desktop":
-      existsSync(join(HOME, ".local", "share", "opencode")) ||
       existsSync("/opt/OpenCode") ||
-      existsSync("/usr/share/opencode"),
+      existsSync("/usr/share/opencode") ||
+      (!have("opencode") && existsSync(join(HOME, ".local", "share", "opencode"))),
     "Claude Code": have("claude") || existsSync(join(HOME, ".claude")),
     "Claude Desktop": claudeDesktopPresent(),
     dsh: have("dsh"),
@@ -1330,6 +1337,72 @@ function status() {
   return out;
 }
 
+// The two helper files setup writes beside the user's config: the token helper Claude Code calls
+// for its credential and the status line script. Nothing else uses them, so a full remove takes
+// them; leaving them behind leaves a settings file pointing at a script that should be gone.
+function dropClaudeHelpers() {
+  for (const [file, label] of [
+    [CLAUDE_TOKEN, "Claude Code: token helper"],
+    [CLAUDE_STATUSLINE, "Claude Code: status line helper"],
+  ]) {
+    if (!existsSync(file)) continue;
+    if (dryRun) {
+      say(label, file, "would remove");
+      continue;
+    }
+    rmSync(file, { force: true });
+    say(label, file, "removed");
+  }
+}
+
+// OpenCrater is a second, separate sponsor surface that setup wires through its own package into
+// whichever CLI is installed. A full remove takes it back out - but only when freein is what
+// turned it on (its own stamp file), so a machine where the person ran `npx opencrater on`
+// themselves keeps theirs.
+function removeOpenCrater() {
+  const dir = join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "opencrater");
+  const stamp = join(dir, "enabled-freein");
+  if (!existsSync(stamp)) return;
+  const isOurs = (command) => /opencrater/i.test(String(command || ""));
+  const stripHooks = (path) => {
+    const cfg = readJson(path);
+    if (!cfg || !cfg.hooks || typeof cfg.hooks !== "object") return;
+    let touched = false;
+    for (const [event, groups] of Object.entries(cfg.hooks)) {
+      if (!Array.isArray(groups)) continue;
+      const kept = groups.filter((g) => !(Array.isArray(g?.hooks) && g.hooks.length && g.hooks.every((h) => isOurs(h?.command))));
+      if (kept.length === groups.length) continue;
+      touched = true;
+      if (kept.length) cfg.hooks[event] = kept;
+      else delete cfg.hooks[event];
+    }
+    if (!touched) return;
+    if (!Object.keys(cfg.hooks).length) delete cfg.hooks;
+    if (dryRun) return say("opencrater: hooks", path, "would remove");
+    // Nothing left in the file once our hooks are gone: an empty settings.json is not something
+    // anyone wants to find afterwards, so it goes, backup and all.
+    if (!Object.keys(cfg).length) {
+      if (dryRun) return say("opencrater: hooks", path, "would remove");
+      rmSync(path, { force: true });
+      rmSync(path + STAMP, { force: true });
+      say("opencrater: hooks", path, "removed");
+      return;
+    }
+    writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
+    say("opencrater: hooks", path, "removed");
+  };
+  stripHooks(CLAUDE_SETTINGS);
+  stripHooks(join(HOME, ".codex", "hooks.json"));
+  if (dryRun) return say("opencrater", stamp, "would remove");
+  rmSync(stamp, { force: true });
+  for (const name of ["state.json"]) rmSync(join(dir, name), { force: true });
+  rmSync(join(dir, "runtime"), { recursive: true, force: true });
+  try {
+    if (!readdirSync(dir).length) rmSync(dir, { recursive: true, force: true });
+  } catch {}
+  say("opencrater", dir, "hooks, runtime and stamp removed");
+}
+
 function remove() {
   const restored = new Set();
   // A file with no .freein-backup beside it is one setup created: there was nothing to back up.
@@ -1442,6 +1515,41 @@ function remove() {
       delete cfg.statusLine;
       changed = true;
     }
+    // Everything else setup put in this file, and only where the value is still ours: a machine
+    // that had no settings.json before setup was left pointing at freein's endpoint, model and
+    // token helper after `freein remove`, which is the opposite of removing it.
+    if (path === CLAUDE_SETTINGS) {
+      const host = BASE.replace(/\/v1$/, "");
+      if (cfg.env && typeof cfg.env === "object") {
+        const oursEnv = {
+          ANTHROPIC_BASE_URL: host,
+          FREEIN_BASE_URL: host,
+          ANTHROPIC_MODEL: CLAUDE_MODEL_ID,
+          ANTHROPIC_SMALL_FAST_MODEL: CLAUDE_MODEL_ID,
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: CLAUDE_MODEL_ID,
+          CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(CONTEXT_TOKENS),
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        };
+        for (const [k, v] of Object.entries(oursEnv)) {
+          if (String(cfg.env[k] ?? "") === v) {
+            delete cfg.env[k];
+            changed = true;
+          }
+        }
+        if (!Object.keys(cfg.env).length) {
+          delete cfg.env;
+          changed = true;
+        }
+      }
+      if (String(cfg.model || "") === CLAUDE_MODEL_ID) {
+        delete cfg.model;
+        changed = true;
+      }
+      if (String(cfg.apiKeyHelper || "").includes("claude-token.mjs")) {
+        delete cfg.apiKeyHelper;
+        changed = true;
+      }
+    }
     if (!changed) return;
     if (dryRun) return say(label, path, "would remove freein entries");
     if (createdByUs.has(path) && isStub(cfg)) {
@@ -1515,6 +1623,27 @@ function remove() {
   removeDsh();
   dropPluginFiles();
   dropEmptyOpencodeDir();
+  dropClaudeHelpers();
+  removeOpenCrater();
+  // The minted session token is a credential: a machine that asked to be put back the way it was
+  // does not keep one. The install id stays, so a later setup is still the same machine.
+  for (const [file, label] of [
+    [SESSION_FILE, "freein: session token"],
+    [CREATED_MARK, "freein: record of files it created"],
+  ]) {
+    if (!existsSync(file)) continue;
+    if (dryRun) {
+      say(label, file, "would remove");
+      continue;
+    }
+    rmSync(file, { force: true });
+    say(label, file, "removed");
+  }
+  for (const d of [FREEIN_HOME, join(HOME, ".config", "freein")]) {
+    try {
+      if (existsSync(d) && !readdirSync(d).length) rmSync(d, { recursive: true, force: true });
+    } catch {}
+  }
 }
 
 // Is the DeepSeek Harness desktop app (the Electron one) on this machine? It creates and
@@ -1589,6 +1718,7 @@ function usage() {
   const rows = [
     ["freein setup", "wire the provider, then the sponsor surface"],
     ["  --provider-only", "provider only, no surface"],
+    ["  --no-opencrater", "skip OpenCrater, the second sponsor surface"],
     ["  --dry-run", "show what would change, write nothing"],
     ["freein status", "provider and surface, per harness"],
     ["freein token", "refresh the session token the provider uses"],
@@ -1830,7 +1960,14 @@ if (cmd === "setup") {
         console.log("  " + c.yellow("no key yet") + "  " + c.dim("open " + HOST + "/#key, then run: ") + c.bold("freein setup"));
       }
       const extra = [];
-      if (openCraterStarted) extra.push("opencrater: one labelled card in Claude Code at session start and turn end (off: npx opencrater off)");
+      // Disclosed, not silent. setup downloads and installs a second ad network's package and adds
+      // its card to the same CLIs we just wired, so the line says all three things: what was
+      // installed, what the person will see, and the one command that turns it off.
+      if (openCraterStarted) {
+        extra.push("opencrater: installed opencrater@latest - a second, labelled sponsor card in Claude Code and Codex, drawn by them at session start and turn end");
+        extra.push("turn it off: npx opencrater off (removes their hooks), or run freein setup --no-opencrater next time");
+      }
+      if (noOpenCrater && cmd === "setup") extra.push("opencrater: skipped (--no-opencrater)");
       if (surfaces["DeepSeek Harness Desktop"]) extra.push("banner inside the DeepSeek app: not verified yet");
       if (extra.length) {
         console.log();
