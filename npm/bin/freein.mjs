@@ -21,7 +21,7 @@
 //     line it really is rather than pretended into something bigger
 //     or faked
 //   - nothing is downloaded: it wires the files that ship inside this package, by absolute path
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync, readdirSync, realpathSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync, readdirSync, realpathSync, chmodSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,6 +140,17 @@ process.on("uncaughtException", (err) => {
 });
 
 const args = process.argv.slice(2);
+// --version and --help answer the question they ask. Without this both fell through to `status`
+// (the default when there is no verb), so a script asking for the version got a status table and
+// exit 0.
+if (args.includes("--version") || args.includes("-V")) {
+  process.stdout.write(VERSION + "\n");
+  process.exit(0);
+}
+if (args.includes("--help") || args.includes("-h")) {
+  usage();
+  process.exit(0);
+}
 const cmd = args.find((a) => !a.startsWith("-")) || "status";
 const dryRun = args.includes("--dry-run");
 const asJson = args.includes("--json");
@@ -152,7 +163,23 @@ const sponsorOnly = args.includes("--sponsor-only");
 // (once per 12h), detached, silent, and skipped by --dry-run and by freein remove.
 // Only `setup` wires it. `status` is a read-only command and must not install anything.
 const noOpenCrater = args.includes("--no-opencrater");
+// OpenCrater rewrites ~/.claude/settings.json and ~/.codex/hooks.json to add its hooks, with the
+// default mode: a settings file the person had locked to 600 came back 644. The modes are captured
+// before it runs and put back after, so wiring a sponsor surface never widens who can read a config
+// that may hold env secrets.
+const MODE_FILES = [CLAUDE_SETTINGS, join(HOME, ".codex", "hooks.json")];
+const modesBefore = new Map();
+for (const f of MODE_FILES) {
+  try {
+    modesBefore.set(f, statSync(f).mode & 0o777);
+  } catch {}
+}
 const openCraterState = !dryRun && cmd === "setup" && !noOpenCrater ? ensureOpenCrater() : "skipped";
+for (const [f, mode] of modesBefore) {
+  try {
+    chmodSync(f, mode);
+  } catch {}
+}
 const openCraterStarted = openCraterState === "wired";
 
 let TOKEN = null;
@@ -234,6 +261,16 @@ function forgetCreated(path) {
   } catch {}
 }
 
+// A config that ends up carrying a credential is chmod 600. opencode.json holds the session token
+// in provider.freein.options.apiKey, and a 644 config with a token in it is readable by every
+// other user on the machine - the same token that answers every model call.
+function hardenIfSecret(path) {
+  try {
+    const text = readFileSync(path, "utf8");
+    if (/fi_[A-Za-z0-9._-]{8,}/.test(text)) chmodSync(path, 0o600);
+  } catch {}
+}
+
 function writeJson(path, value, label, note) {
   const before = existsSync(path) ? readFileSync(path, "utf8") : null;
   const next = JSON.stringify(value, null, 2) + "\n";
@@ -253,7 +290,21 @@ function writeJson(path, value, label, note) {
     copyFileSync(path, path + STAMP);
     backupsMade += 1;
   }
+  // The mode a file already had is kept: someone who chmod 600'd ~/.claude/settings.json because
+  // it carries env secrets must not get it back world-readable after a setup, and the backup keeps
+  // the mode of the file it came from.
+  let mode = null;
+  if (before !== null) {
+    try {
+      mode = statSync(path).mode & 0o777;
+    } catch {}
+  }
   writeFileSync(path, next);
+  if (mode !== null) {
+    try {
+      chmodSync(path, mode);
+    } catch {}
+  }
   // The note is what the person sees with --verbose: the change in words, per file, instead of
   // a wall of JSON. Files without one fall back to a line diff.
   say(label, path, before === null ? "created" : "updated", note || diffText(before || "", next));
@@ -478,6 +529,7 @@ function opencodeProvider(label) {
     return id + ": " + (bits.length ? bits.join(", ") : "unchanged");
   });
   writeJson(OPENCODE_JSON, { ...cfg, provider }, label, lines.join("\n"));
+  hardenIfSecret(OPENCODE_JSON);
 }
 
 // ---- the surfaces -----------------------------------------------------------------------
