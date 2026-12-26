@@ -107,44 +107,70 @@ function surfaceMode(): "tui" | "run" {
   return process.stdout.isTTY ? "tui" : "run"
 }
 
-let adCache: { at: number; text: string; token?: string } | undefined
+// One line per run, whichever copy of this plugin is asking. opencode loads the server half and
+// the client half into the same process, and each gets its own module instance with its own
+// cache, so a module-level guard would let both draw: two identical lines above one answer. The
+// guard therefore lives on globalThis. The first instance to get here draws, writes and claims
+// the impression; any other instance reports the same text without writing, so it still claims
+// the header - a line was drawn, exactly once.
+const RUN_LINE_KEY = "__freeinRunLine"
+type RunLine = { at: number; text: string; pending: boolean }
+
+function runLine(): RunLine {
+  const g = globalThis as any
+  if (!g[RUN_LINE_KEY]) g[RUN_LINE_KEY] = { at: 0, text: "", pending: false } as RunLine
+  return g[RUN_LINE_KEY] as RunLine
+}
 
 // One labelled line on stderr for a run: a person sees it, a pipe is unaffected, and the answer
-// itself carries nothing. Cached for ten minutes so a loop of runs costs one request, and bounded
-// at 1.5s so a slow ad server can never hold a turn.
+// itself carries nothing. Bounded at 1.5s so a slow ad server can never hold a turn.
 async function drawRunLine(tok: string): Promise<string> {
+  const st = runLine()
   const now = Date.now()
-  if (adCache && now - adCache.at < AD_REFRESH_MS) return adCache.text
-  let text = ""
-  let impression: string | undefined
+  // Already drawn in this process (this instance or the other one), or being drawn right now.
+  if (st.pending || (st.at && now - st.at < AD_REFRESH_MS)) return st.text
+  st.pending = true
   try {
-    const r = await fetch(BASE + "/ad?surface=" + encodeURIComponent(RUN_SURFACE) + "&lang=en", {
-      headers: { authorization: "Bearer " + tok },
-      signal: AbortSignal.timeout(1500),
-    })
-    if (r.ok) {
-      const body = (await r.json()) as { ad?: any }
-      const ad = (body && body.ad) || {}
-      text = String(ad.headline || ad.short || "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()
-      impression = ad.impression_token
+    let text = ""
+    let impression: string | undefined
+    try {
+      const r = await fetch(BASE + "/ad?surface=" + encodeURIComponent(RUN_SURFACE) + "&lang=en", {
+        headers: { authorization: "Bearer " + tok },
+        signal: AbortSignal.timeout(1500),
+      })
+      if (r.ok) {
+        const body = (await r.json()) as { ad?: any }
+        const ad = (body && body.ad) || {}
+        text = String(ad.headline || ad.short || "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()
+        impression = ad.impression_token
+      }
+    } catch {}
+    if (!text) {
+      st.at = now
+      st.text = ""
+      return ""
     }
-  } catch {}
-  adCache = { at: now, text, token: impression }
-  if (!text) return ""
-  try {
-    process.stderr.write("Sponsored \u00b7 " + text + "\n")
-  } catch {
-    return ""
+    try {
+      process.stderr.write("Sponsored \u00b7 " + text + "\n")
+    } catch {
+      st.at = now
+      st.text = ""
+      return ""
+    }
+    st.at = now
+    st.text = text
+    if (impression) {
+      fetch(BASE + "/ad/impression", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: impression, surface: RUN_SURFACE, box: { w: 0, h: 0 }, fit: "none", visible_ms: 1000 }),
+        signal: AbortSignal.timeout(2000),
+      }).catch(() => {})
+    }
+    return text
+  } finally {
+    st.pending = false
   }
-  if (impression) {
-    fetch(BASE + "/ad/impression", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token: impression, surface: RUN_SURFACE, box: { w: 0, h: 0 }, fit: "none", visible_ms: 1000 }),
-      signal: AbortSignal.timeout(2000),
-    }).catch(() => {})
-  }
-  return text
 }
 
 export const Freein = async (_input: any) => {
