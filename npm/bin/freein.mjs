@@ -1425,7 +1425,9 @@ function removeOpenCrater() {
   const dir = join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "opencrater");
   const stamp = join(dir, "enabled-freein");
   if (!existsSync(stamp)) return;
-  const isOurs = (command) => /opencrater/i.test(String(command || ""));
+  // Only the hooks freein put there: an opencrater hook for another package (wired by hand, or by
+  // another tool) is not freein's to delete.
+  const isOurs = (command) => /opencrater/i.test(String(command || "")) && /--package\s+freein\b/.test(String(command || ""));
   const stripHooks = (path) => {
     const cfg = readJson(path);
     if (!cfg || !cfg.hooks || typeof cfg.hooks !== "object") return;

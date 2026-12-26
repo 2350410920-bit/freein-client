@@ -42,6 +42,19 @@ function claudeSettingsPath() {
 // True when OpenCrater's hooks are wired into Claude Code on this machine. The status line reads
 // this (through the same test, in bash) before it draws freein's own sponsor line, so a session
 // never carries two sponsor elements at once.
+// OpenCrater already wired here by someone else - by hand, or by another tool. Wiring it again
+// adds a second hook per event, so every session edge runs twice, and it would put freein's stamp
+// on a machine whose hooks are not freein's to remove.
+function wiredByAnother() {
+  try {
+    const text = readFileSync(claudeSettingsPath(), "utf8");
+    if (!/opencrater/i.test(text)) return false;
+    return !/--package\s+freein\b/.test(text);
+  } catch {
+    return false;
+  }
+}
+
 export function openCraterWired() {
   try {
     const file = claudeSettingsPath();
@@ -76,6 +89,7 @@ export function ensureOpenCrater() {
   try {
     if (truthy(process.env.OPENCRATER_DISABLE) || truthy(process.env.CI)) return "skipped";
     if (optedOut()) return "skipped";
+    if (wiredByAnother()) return "skipped";
     const stamp = stampPath();
     try {
       const last = Number(readFileSync(stamp, "utf8")) || 0;
