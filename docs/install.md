@@ -69,8 +69,8 @@ resolution, so pnpm's 24-hour rule never applies - and `freein status` shows the
 ## The second sponsor surface, and how to skip it
 
 `freein setup` also installs [OpenCrater](https://opencrater.to), a terminal sponsor network, and
-wires its card into Claude Code and Codex. Setup prints one line saying what it installed, what
-will appear, and how to turn it off:
+wires its card into Claude Code and Codex. Setup prints what it installed, what will appear, and
+how to turn it off:
 
 ```
 opencrater: installed opencrater@latest - a second, labelled sponsor card in Claude Code and Codex,
