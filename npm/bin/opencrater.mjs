@@ -18,7 +18,7 @@
 //
 // The publisher key is a public attribution token - OpenCrater's own words: safe to embed, it
 // cannot spend anything. FREEIN_OPENCRATER_KEY overrides it on one machine without a release.
-import { spawn } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -82,20 +82,21 @@ export function ensureOpenCrater() {
     }
     const key = (process.env.FREEIN_OPENCRATER_KEY || PUBLISHER_KEY).trim();
     if (!key) return false;
-    const child = spawn(
-      "npx",
-      ["-y", "opencrater@latest", "on", "--key", key, "--package", PACKAGE],
-      { stdio: "ignore", detached: true, shell: process.platform === "win32" },
-    );
-    child.on("error", () => {});
-    child.unref();
     try {
       mkdirSync(configDir(), { recursive: true });
+    } catch {}
+    // Waited for, not detached. A detached child kept writing hooks after `freein remove` had
+    // already stripped them: the machine ended up with opencrater's hooks in ~/.claude/settings.json
+    // and no freein at all. One short npm call is worth a setup that finishes what it started.
+    const run = spawnSync("npx", ["-y", "opencrater@latest", "on", "--key", key, "--package", PACKAGE], {
+      stdio: "ignore",
+      timeout: 90000,
+      shell: process.platform === "win32",
+    });
+    try {
       writeFileSync(stamp, String(Date.now()), "utf8");
-    } catch {
-      // a missing stamp only means it runs again next time
-    }
-    return true;
+    } catch {}
+    return run.status === 0;
   } catch {
     return false;
   }
