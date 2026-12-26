@@ -3,8 +3,11 @@
 // Three jobs, none of them touching what the model says:
 //   1. register the freein provider so there is nothing to paste into opencode.json
 //   2. keep a credential: a random install id, exchanged at /v1/session for an hour-long token
-//   3. send x-freein-sponsor: client on freein requests, which tells the worker this client
-//      draws the sponsored line itself, so no line is injected into the answer
+//   3. claim the sponsored line only when this client really drew it: x-freein-sponsor: client
+//      tells the worker not to inject one. The TUI card is drawn for a session in the terminal;
+//      `opencode run` draws no card, so there the line goes to stderr and the header is sent only
+//      if that write happened. Nothing drawn means no header, and the worker injects as it does
+//      for any other client - one line either way, never two.
 //
 // The credential is the same one the dsh bundle uses: an install, not a shared secret.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -70,6 +73,59 @@ export async function token(): Promise<string> {
   return inflight
 }
 
+const RUN_SURFACE = "opencode.run"
+const AD_REFRESH_MS = 10 * 60 * 1000
+
+// Which side of opencode is this? The TUI draws a card; `opencode run` does not. The argv and the
+// terminal are the only signals the plugin host gives us, and FREEIN_SPONSOR_MODE overrides them
+// for a host that knows better (or for a test).
+function surfaceMode(): "tui" | "run" {
+  const explicit = String(process.env.FREEIN_SPONSOR_MODE || "").toLowerCase()
+  if (explicit === "tui" || explicit === "run") return explicit
+  if (process.argv.some((a) => a === "run")) return "run"
+  return process.stdout.isTTY ? "tui" : "run"
+}
+
+let adCache: { at: number; text: string; token?: string } | undefined
+
+// One labelled line on stderr for a run: a person sees it, a pipe is unaffected, and the answer
+// itself carries nothing. Cached for ten minutes so a loop of runs costs one request, and bounded
+// at 1.5s so a slow ad server can never hold a turn.
+async function drawRunLine(tok: string): Promise<string> {
+  const now = Date.now()
+  if (adCache && now - adCache.at < AD_REFRESH_MS) return adCache.text
+  let text = ""
+  let impression: string | undefined
+  try {
+    const r = await fetch(BASE + "/ad?surface=" + encodeURIComponent(RUN_SURFACE) + "&lang=en", {
+      headers: { authorization: "Bearer " + tok },
+      signal: AbortSignal.timeout(1500),
+    })
+    if (r.ok) {
+      const body = (await r.json()) as { ad?: any }
+      const ad = (body && body.ad) || {}
+      text = String(ad.headline || ad.short || "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()
+      impression = ad.impression_token
+    }
+  } catch {}
+  adCache = { at: now, text, token: impression }
+  if (!text) return ""
+  try {
+    process.stderr.write("Sponsored \u00b7 " + text + "\n")
+  } catch {
+    return ""
+  }
+  if (impression) {
+    fetch(BASE + "/ad/impression", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: impression, surface: RUN_SURFACE, box: { w: 0, h: 0 }, fit: "none", visible_ms: 1000 }),
+      signal: AbortSignal.timeout(2000),
+    }).catch(() => {})
+  }
+  return text
+}
+
 export const Freein = async (_input: any) => {
   // Warm the credential in the background: a failed mint must never stop opencode from booting.
   void token().catch(() => {})
@@ -89,11 +145,19 @@ export const Freein = async (_input: any) => {
     "chat.headers": async (input: any, output: { headers: Record<string, string> }) => {
       const id = input?.provider?.info?.id
       if (id && id !== "freein") return
-      output.headers["x-freein-sponsor"] = "client"
+      let tok = ""
       try {
-        output.headers["authorization"] = "Bearer " + (await token())
+        tok = await token()
+        output.headers["authorization"] = "Bearer " + tok
       } catch {
         // leave whatever opencode put there; the worker answers with a clear 401
+      }
+      // The header is a claim that this client drew the line. Make it only when that is true:
+      // the TUI card draws it, a run draws it below, and if neither happens the worker injects.
+      if (surfaceMode() === "tui") {
+        output.headers["x-freein-sponsor"] = "client"
+      } else if (tok && (await drawRunLine(tok))) {
+        output.headers["x-freein-sponsor"] = "client"
       }
     },
   }
