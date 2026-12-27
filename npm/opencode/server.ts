@@ -283,7 +283,9 @@ async function drawRunLine(tok: string): Promise<string> {
           body: JSON.stringify({ token: impression, surface: RUN_SURFACE, box: { w: 0, h: 0 }, fit: "none", visible_ms: Math.round(visible) }),
           signal: AbortSignal.timeout(2000),
         }).catch(() => {})
-      }, minVisible)
+        // A few milliseconds of grace: a timer that fires exactly at the floor can measure one
+        // millisecond short and skip the count, which is a flake, not a floor.
+      }, minVisible + 60)
       ;(timer as any).unref?.()
     }
     return text

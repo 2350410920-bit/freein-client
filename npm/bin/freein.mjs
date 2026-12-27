@@ -366,12 +366,40 @@ async function fetchModels() {
         efforts,
         characters: Number(f.context_window?.characters) || null,
         maxOutput: typeof f.max_output === "number" ? f.max_output : null,
+        isDefault: m.default === true,
       };
     }
     return Object.keys(out).length ? out : null;
   } catch {
     return null;
   }
+}
+
+// What the endpoint actually lists. null means no list this run (offline, or /models refused),
+// which is not the same as "nothing is served": with no list we keep the known-good default and
+// the run says it could not read the catalogue.
+const servedIds = () => (MODELS_INFO ? Object.keys(MODELS_INFO) : null);
+const servedDefaultId = () => {
+  const ids = servedIds();
+  if (!ids || !ids.length) return null;
+  const flagged = Object.values(MODELS_INFO).find((m) => m && m.isDefault);
+  return flagged ? flagged.id : ids[0];
+};
+// Never write a model id the endpoint does not list. An unlisted id is answered with a 200 by
+// whatever the default model is, with no warning, so a stale id silently changes which model the
+// person is talking to. When the catalogue is readable, an id it does not list is replaced by the
+// catalogue's own default and the substitution is printed; when it is not readable, the run keeps
+// today's behaviour and already says the catalogue could not be read.
+function resolveModelId(id, where) {
+  const ids = servedIds();
+  if (!ids || ids.includes(id)) return id;
+  const fallback = servedDefaultId() || ids[0];
+  if (fallback) {
+    // Printed in the default output, not only under --verbose: a silent swap of which model
+    // answers is the same failure as the endpoint's silent default, one layer out.
+    note(where + ': "' + id + '" is not served (' + ids.join(", ") + '); wrote "' + fallback + '"');
+  }
+  return fallback || id;
 }
 
 // The order efforts run in, weakest to strongest, as the endpoint names them.
@@ -1190,8 +1218,10 @@ function mergeCodexConfig(current) {
     if (section === null && kv && own.has(kv[1])) continue;
     out.push(line);
   }
+  // The id the endpoint lists, not the id we shipped with: see resolveModelId.
+  const model = resolveModelId(CODEX_MODEL, "Codex: model");
   const head = [
-    `model = "${CODEX_MODEL}"`,
+    `model = "${model}"`,
     'model_provider = "freein"',
     `model_catalog_json = "${CODEX_MODELS_JSON}"`,
     `model_context_window = ${CODEX_CONTEXT}`,
