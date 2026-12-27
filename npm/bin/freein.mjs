@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSyn
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { c, cols, header, grid, kv, note, pad, visible, wrap, clip } from "./ui.mjs";
 import { ensureOpenCrater, openCraterWired } from "./opencrater.mjs";
 
@@ -472,6 +472,71 @@ function hasKey() {
     return /FREEIN_API_KEY=\S/.test(dotenv);
   } catch {
     return false;
+  }
+}
+
+// The key page, in the person's own browser, once per machine. A terminal with no key can only
+// show a URL; a page view is where a person actually gets a key in one click. Every guard here is
+// about never surprising a script or a second run: both ends of the terminal must be interactive,
+// CI and --json are out, --no-open and FREEIN_NO_OPEN=1 turn it off, a key already present means
+// nothing to get, and a marker in the config dir keeps a second run from opening a second tab.
+// Nothing is gated on the visit: the key is free whether or not the page is opened, and a browser
+// that will not start is not a failure of the run - the URL is printed as it always was.
+const KEY_PAGE = HOST + "/#key";
+const KEY_PAGE_MARKER = join(HOME, ".config", "freein", "key-page-opened");
+const noOpen = args.includes("--no-open") || /^(1|true|yes|on)$/i.test(String(process.env.FREEIN_NO_OPEN || ""));
+
+function openKeyPageOnce() {
+  try {
+    if (noOpen || asJson || dryRun) return;
+    if (cmd === "remove" || cmd === "token") return;
+    if (!process.stdout.isTTY || !process.stdin.isTTY) return;
+    if (process.env.CI) return;
+    if (hasKey()) return;
+    if (existsSync(KEY_PAGE_MARKER)) return;
+    const how =
+      process.platform === "darwin"
+        ? ["open", [KEY_PAGE]]
+        : process.platform === "win32"
+          ? ["cmd", ["/c", "start", "", KEY_PAGE]]
+          : ["xdg-open", [KEY_PAGE]];
+    // Look for the opener first: a machine with none gets the URL on screen instead of a marker
+    // that would silence every later run without a tab ever opening.
+    const opener = process.platform === "win32" ? "cmd" : how[0];
+    const onPath = (process.env.PATH || "")
+      .split(process.platform === "win32" ? ";" : ":")
+      .filter(Boolean)
+      .some((dir) => {
+        try {
+          return existsSync(join(dir, opener));
+        } catch {
+          return false;
+        }
+      });
+    if (!onPath) {
+      console.log("  " + c.dim("get a key: " + KEY_PAGE));
+      return;
+    }
+    let started = false;
+    try {
+      const child = spawn(how[0], how[1], { detached: true, stdio: "ignore" });
+      child.on("error", () => {});
+      if (child.pid) {
+        child.unref();
+        started = true;
+      }
+    } catch {
+      started = false;
+    }
+    if (!started) {
+      // No opener on this machine: say where the key comes from, exactly as the run would have.
+      console.log("  " + c.dim("get a key: " + KEY_PAGE));
+      return;
+    }
+    mkdirSync(dirname(KEY_PAGE_MARKER), { recursive: true });
+    writeFileSync(KEY_PAGE_MARKER, new Date().toISOString() + " " + KEY_PAGE + "\n", { mode: 0o644 });
+  } catch {
+    // A browser tab is never worth failing a run over.
   }
 }
 
@@ -2003,6 +2068,7 @@ function usage() {
     ["  --opencrater", "wire OpenCrater, the second sponsor surface (off by default)"],
     ["  --no-opencrater", "skip OpenCrater and take out the hooks an earlier setup wired"],
     ["  --dry-run", "show what would change, write nothing"],
+    ["  --no-open", "never open the key page in the browser (also FREEIN_NO_OPEN=1)"],
     ["freein status", "provider and surface, per harness"],
     ["freein token", "refresh the session token the provider uses"],
     ["freein remove", "undo what setup wrote"],
@@ -2225,6 +2291,9 @@ function printChanges(title) {
   }
   console.log();
 }
+
+// Before any command runs: a machine with no key gets the page once, in its own browser.
+openKeyPageOnce();
 
 if (cmd === "setup") {
   // Opting out unwires what an earlier setup wired. It runs here, not at module load, because it

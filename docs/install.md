@@ -10,7 +10,10 @@ npx freein setup
 
 The curl route checks that node is 18 or newer, checks npm, then installs the build our own host
 publishes - it reads `install/latest.json`, checks the sha512 of the tarball named there, and
-installs that tarball. No version is resolved and the npm registry is not asked anything. That is
+installs that tarball. That tarball is the published package with `optionalDependencies` removed,
+so the one-liner never reaches the registry for the TUI package; it is the same version and the
+same files, but a different artifact with its own sha512, and the number in `latest.json` is the
+one that matters for this route. A registry install gets `dist.integrity` from npm instead. No version is resolved and the npm registry is not asked anything. That is
 deliberate: pnpm 12 refuses any version published in the last 24 hours and quietly installs an
 older one, so anything that resolves a version can hand back yesterday's build. If our host cannot
 be reached the script falls back to `npm install -g freein` from the registry, so a filtered
@@ -105,3 +108,12 @@ machine.
 
 Directories that setup created and remove emptied - `~/.claude`, `~/.codex`, `~/.config` - are left
 in place, because the harnesses themselves use them.
+
+## The key page, opened once
+
+On a machine with no key yet, `freein` opens https://freein-ai.pages.dev/#key in your own
+default browser the first time it runs, so the key is one click from a real page instead of a
+URL in a terminal. It happens once per machine (a marker in `~/.config/freein/`), only when the
+terminal is interactive, and never in CI, with `--json`, or when stdout is piped. Turn it off
+with `--no-open` or `FREEIN_NO_OPEN=1`. The key is free either way: nothing is gated on opening
+the page, and a machine with no browser gets the URL printed instead.
