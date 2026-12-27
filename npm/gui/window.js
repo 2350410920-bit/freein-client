@@ -34,8 +34,10 @@ const UNSOLD = "this ad slot is unsold - freein is free because sponsors pay for
 // The card visits now and then, the way a poster goes up and comes down.
 const ROTATE_MIN_MS = 5 * 60 * 1000
 const ROTATE_MAX_MS = 10 * 60 * 1000
+// The card is up for 5-6 seconds, the window Ash set: long enough to read the line, short enough
+// that the panel returns to the person. The impression posts the time it was really on screen.
 const DWELL_MIN_MS = 5000
-const DWELL_MAX_MS = 10000
+const DWELL_MAX_MS = 6000
 
 module.exports = plugin.defineWindow((ctx) => {
   const redraw = ctx.CreateSignal()
