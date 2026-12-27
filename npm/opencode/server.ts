@@ -149,7 +149,7 @@ function surfaceMode(): "tui" | "run" {
 // reports the impression, and every caller - including a caller that arrives mid-fetch - gets the
 // same text back so it claims the header and the worker stays out of the answer.
 const RUN_LINE_KEY = "__freeinRunLine"
-type RunLine = { at: number; text: string; inflight?: Promise<string> }
+type RunLine = { at: number; text: string; ttl?: number; inflight?: Promise<string> }
 
 function runLine(): RunLine {
   const g = globalThis as any
@@ -162,7 +162,7 @@ function runLine(): RunLine {
 // two copies of the plugin that do not share a process each fetched and each posted an impression
 // for one line on screen - a sponsor's numbers would be double the lines it paid for.
 const RUN_MARK = join(dirname(STORE), "run-line.json")
-type Mark = { at: number; text: string; pending?: boolean }
+type Mark = { at: number; text: string; ttl?: number; pending?: boolean }
 
 function readMark(): Mark | undefined {
   try {
@@ -205,12 +205,12 @@ async function waitForMark(): Promise<string> {
 async function drawRunLine(tok: string): Promise<string> {
   const st = runLine()
   const now = Date.now()
-  const fresh = st.at > 0 && now - st.at < AD_REFRESH_MS
+  const fresh = st.at > 0 && now - st.at < (st.ttl || AD_REFRESH_MS)
   if (fresh) return st.text // this process already drew (or already found nothing) just now
   if (st.inflight) return st.inflight // one attempt, shared: everyone gets the same text
   // Another process owns the decision for this window: wait for its text instead of drawing.
   const seen = readMark()
-  if (seen && now - seen.at < AD_REFRESH_MS) {
+  if (seen && now - seen.at < (seen.ttl || AD_REFRESH_MS)) {
     if (seen.pending) return waitForMark()
     st.at = seen.at
     st.text = seen.text
@@ -231,16 +231,23 @@ async function drawRunLine(tok: string): Promise<string> {
   st.inflight = (async () => {
     let text = ""
     let impression: string | undefined
+    let ttlMs = AD_REFRESH_MS
+    let minVisible = 1000
     try {
       const r = await fetch(BASE + "/ad?surface=" + encodeURIComponent(RUN_SURFACE) + "&lang=en", {
         headers: { authorization: "Bearer " + tok },
         signal: AbortSignal.timeout(1500),
       })
       if (r.ok) {
-        const body = (await r.json()) as { ad?: any }
+        const body = (await r.json()) as { ad?: any; interval_seconds?: number }
         const ad = (body && body.ad) || {}
         text = String(ad.headline || ad.short || "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()
         impression = ad.impression_token
+        // The endpoint owns the cadence and the floor: read both, never assume them.
+        const secs = Number(body && body.interval_seconds)
+        if (Number.isFinite(secs) && secs > 0) ttlMs = Math.max(2, secs) * 1000
+        const mv = Number(ad.min_visible_ms)
+        if (Number.isFinite(mv) && mv > 0) minVisible = mv
       }
     } catch {}
     if (!text) {
@@ -259,15 +266,25 @@ async function drawRunLine(tok: string): Promise<string> {
       return ""
     }
     st.at = Date.now()
+    st.ttl = ttlMs
     st.text = text
-    writeMark({ at: st.at, text })
+    writeMark({ at: st.at, text, ttl: ttlMs })
     if (impression) {
-      fetch(BASE + "/ad/impression", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token: impression, surface: RUN_SURFACE, box: { w: 0, h: 0 }, fit: "none", visible_ms: 1000 }),
-        signal: AbortSignal.timeout(2000),
-      }).catch(() => {})
+      // The line is visible for as long as the turn runs, so the impression is counted only once
+      // the creative's own minimum has really elapsed, and the time posted is the time measured.
+      // The timer is unref'd: a process that finishes first must not be held open for a counter.
+      const drawnAt = st.at
+      const timer = setTimeout(() => {
+        const visible = Date.now() - drawnAt
+        if (visible < minVisible) return
+        fetch(BASE + "/ad/impression", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: impression, surface: RUN_SURFACE, box: { w: 0, h: 0 }, fit: "none", visible_ms: Math.round(visible) }),
+          signal: AbortSignal.timeout(2000),
+        }).catch(() => {})
+      }, minVisible)
+      ;(timer as any).unref?.()
     }
     return text
   })()

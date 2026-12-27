@@ -95,7 +95,14 @@ window.__ModuleLoader__.load({
       minWidth: 720,
     };
     const TIMING = Object.freeze(DEFAULT_TIMING);
-    const REFRESH_MS = 10 * 60 * 1000;
+    // The endpoint decides the cadence: `interval_seconds` on the ad response, ten minutes when
+    // it is absent. The redraw flag makes that 60 seconds on this surface, so a hardcoded poll
+    // would either miss three repaints a minute or hammer an endpoint that asked for less.
+    const DEFAULT_REFRESH_MS = 10 * 60 * 1000;
+    const refreshMs = (d) => {
+      const secs = Number(d && d.interval_seconds);
+      return Number.isFinite(secs) && secs > 0 ? Math.max(2, secs) * 1000 : DEFAULT_REFRESH_MS;
+    };
     const FALLBACK = {
       interval_seconds: 12,
       sponsors: [
@@ -107,19 +114,26 @@ window.__ModuleLoader__.load({
       const [feed, setFeed] = React.useState(FALLBACK);
       React.useEffect(() => {
         let live = true;
-        const load = () => {
+        let timer = null;
+        const schedule = (ms) => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(load, ms);
+        };
+        const tick = () => {
           fetchAd(SURFACE)
             .then(d => {
-              if (!live || !d) return;
-              setFeed(d);
-              const first = Array.isArray(d.sponsors) ? d.sponsors[0] : null;
-              if (first && first.ad) setTimeout(() => reportImpression(first.ad, TIMING.visibleMs), TIMING.visibleMs);
+              if (!live) return;
+              if (d) {
+                setFeed(d);
+                const first = Array.isArray(d.sponsors) ? d.sponsors[0] : null;
+                if (first && first.ad) setTimeout(() => reportImpression(first.ad, TIMING.visibleMs), TIMING.visibleMs);
+              }
+              schedule(refreshMs(d));
             })
-            .catch(() => {});
+            .catch(() => { if (live) schedule(DEFAULT_REFRESH_MS); });
         };
-        load();
-        const t = setInterval(load, REFRESH_MS);
-        return () => { live = false; clearInterval(t); };
+        tick();
+        return () => { live = false; if (timer) clearTimeout(timer); };
       }, []);
       return feed;
     }
@@ -277,6 +291,11 @@ window.__ModuleLoader__.load({
       }
 
       let retries = 0;
+      let refresh = null;
+      function schedule(ms) {
+        if (refresh) clearTimeout(refresh);
+        refresh = setTimeout(load, ms);
+      }
       function load() {
         fetchAd(SURFACE_NARROW)
           .then(d => {
@@ -284,25 +303,26 @@ window.__ModuleLoader__.load({
             feed = d;
             i = 0;
             rotate();
+            // The endpoint's cadence, not ours: 60 seconds where the redraw flag is on.
+            schedule(refreshMs(d));
           })
           .catch(() => { again(); });
       }
-      // A feed that is briefly unreachable must not leave the built-in entry on screen
-      // for ten minutes: retry a few times, then let the ten-minute refresh take over.
+      // A feed that is briefly unreachable must not leave the built-in entry on screen for a
+      // whole cadence: retry a few times, then let the ordinary refresh take over.
       function again() {
-        if (retries >= 4) return;
+        if (retries >= 4) { schedule(refreshMs(feed)); return; }
         retries += 1;
         setTimeout(load, 2000 * retries);
       }
 
       paint();
       load();
-      const refresh = setInterval(load, REFRESH_MS);
 
       return {
         host,
         fit,
-        stop() { if (rot) clearInterval(rot); clearInterval(refresh); host.remove(); },
+        stop() { if (rot) clearInterval(rot); if (refresh) clearTimeout(refresh); host.remove(); },
       };
     }
 

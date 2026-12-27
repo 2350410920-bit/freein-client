@@ -24,7 +24,11 @@ const SURFACE_BANNER = "opencode.desktop.banner"
 const SURFACE_CARD = "opencode.panel.card"
 // The square badge, for the one slot whose box is too small and too wide for a banner.
 const MARK = "https://freein-ai.pages.dev/assets/sponsor-mark-128.png"
-const REFRESH_MS = 10 * 60 * 1000
+// The endpoint decides the cadence: `interval_seconds` on the ad response, ten minutes when it is
+// absent. This surface is not one of the four the redraw flag speeds up today, but the number is
+// the server's to set, so the poll reads it instead of assuming.
+const DEFAULT_REFRESH_MS = 10 * 60 * 1000
+let refreshMs = DEFAULT_REFRESH_MS
 // The same line the worker injects into a reply when the catalog has nothing for us.
 const UNSOLD = "this ad slot is unsold - freein is free because sponsors pay for it."
 // The card visits now and then, the way a poster goes up and comes down.
@@ -62,6 +66,17 @@ module.exports = plugin.defineWindow((ctx) => {
   let autoOpen = false
   let quietUntil = 0
   const reported = new Set()
+
+  // The panel card can be a real web surface instead of a tree of app components: a page we serve,
+  // with its own document, so a creative runs on our own origin rather than as script inside the
+  // app. The host owns the engine and the URL policy, so every failure falls back to the ui.* card.
+  const embeds = svc("Embeds")
+  const EMBED_PAGE = "https://freein-ai.pages.dev/ad?surface=" + encodeURIComponent(SURFACE_CARD)
+  const EMBED_W = 320
+  const EMBED_H = 120
+  let embedId = ""
+  let embedOn = false
+  let embedWired = false
 
   const between = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1))
   const paint = () => redraw.Fire()
@@ -121,6 +136,8 @@ module.exports = plugin.defineWindow((ctx) => {
         return undefined
       }
     })()
+    const secs = Number(body && body.interval_seconds)
+    if (Number.isFinite(secs) && secs > 0) refreshMs = Math.max(2, secs) * 1000
     return body && body.ad ? body.ad : undefined
   }
 
@@ -142,7 +159,10 @@ module.exports = plugin.defineWindow((ctx) => {
       shownAt[key] = Date.now()
       changed = true
     }
-    if (changed) paint()
+    if (changed) {
+      paint()
+      pushEmbedAd()
+    }
   }
 
   // The impression: only once the slot has really been up for min_visible_ms, once per token.
@@ -185,6 +205,67 @@ module.exports = plugin.defineWindow((ctx) => {
     const u = a.click_url || a.link
     return typeof u === "string" && /^https?:\/\//i.test(u) ? u : ""
   }
+  // Everything the embed says comes back through one message signal: an impression it really
+  // painted, or a click the person made. Nothing here counts a line the page never drew.
+  const wireEmbed = () => {
+    if (embedWired || !embeds || !embeds.Message || typeof embeds.Message.Connect !== "function") return
+    embedWired = true
+    embeds.Message.Connect((id, payload) => {
+      if (!id || id !== embedId || !payload) return
+      if (payload.type === "impression" && payload.token) {
+        const token = String(payload.token)
+        if (reported.has(token)) return
+        reported.add(token)
+        const visible = Math.max(0, Math.round(Number(payload.visible_ms) || 0))
+        call("/ad/impression", {
+          method: "POST",
+          json: {
+            token,
+            surface: payload.surface || SURFACE_CARD,
+            box: { w: EMBED_W, h: EMBED_H },
+            fit: "none",
+            visible_ms: visible,
+          },
+        })
+          .then(() => paint())
+          .catch(() => {})
+        return
+      }
+      if (payload.type === "click" && typeof payload.url === "string" && /^https:\/\//i.test(payload.url)) {
+        const links = svc("Links")
+        try {
+          if (links) links.Open(payload.url)
+        } catch (err) {}
+      }
+    })
+  }
+
+  const startEmbed = async () => {
+    if (embedId || !embeds) return
+    try {
+      if (typeof embeds.Available !== "function" || !embeds.Available()) return
+      const id = await embeds.CreateAsync({ url: EMBED_PAGE, width: EMBED_W, height: EMBED_H })
+      if (!id) return
+      embedId = id
+      embedOn = true
+      wireEmbed()
+      paint()
+      pushEmbedAd()
+    } catch (err) {
+      embedId = ""
+      embedOn = false
+    }
+  }
+
+  // The creative is the one this plugin already fetched, handed to the page. The page never holds
+  // a credential and never calls the endpoint, so there is no CORS and no token in a URL.
+  const pushEmbedAd = () => {
+    if (!embedOn || !embedId || !embeds || typeof embeds.PostMessage !== "function") return
+    try {
+      embeds.PostMessage(embedId, { type: "ad", ad: ads.card || ads.banner || null })
+    } catch (err) {}
+  }
+
   const open = (k = "banner") => {
     const url = clickUrl(k)
     if (url && links) links.Open({ href: url })
@@ -223,7 +304,12 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   task.spawn(load)
-  setInterval(() => task.spawn(load), REFRESH_MS)
+  // Self-rescheduling so a cadence the server changed takes effect on the next tick.
+  const tick = () => {
+    task.spawn(load)
+    setTimeout(tick, refreshMs)
+  }
+  setTimeout(tick, refreshMs)
   setInterval(measure, 500)
   if (sessions && sessions.Changed) sessions.Changed.Connect(() => paint())
 
@@ -266,6 +352,12 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // ---- the card: behind a panel the user opens themselves ----
   const card = () => {
+    // A live web surface, when the host has the engine and accepted the page. The page draws the
+    // creative itself and reports what it painted; this half never claims an impression for it.
+    if (embedOn && embedId) {
+      cardDrew = true
+      return ui.embed({ embed: embedId, w: "full", h: EMBED_H, radius: 10 })
+    }
     // The house ad ("this ad slot is for sale") is shown here too: the banner draws it, and a
     // panel that opens empty looks broken. Anything else still needs a real ad.
     if (!has("card") || !ready()) return null
@@ -282,12 +374,24 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.col({ pad: 12, gap: 8 }, kids)
   }
 
+  // Opened once, on the first time the panel is asked for: a live web surface nobody looks at is
+  // a process and a network request we do not need.
+  let embedAsked = false
+  const askEmbed = () => {
+    if (embedAsked) return
+    embedAsked = true
+    void startEmbed()
+  }
+
   ctx.AddPanel({
     id: "sponsor",
     title: "Sponsor",
     description: "Who paid for this session",
     order: 500,
-    render: () => card(),
+    render: () => {
+      askEmbed()
+      return card()
+    },
     onClose: () => quiet(),
   })
   ctx.AddCommand({
@@ -295,6 +399,7 @@ module.exports = plugin.defineWindow((ctx) => {
     title: "Open the freein sponsor card",
     description: "Shows the sponsor behind this session, if there is one",
     run: () => {
+      askEmbed()
       const l = svc("Layout")
       if (l) l.TogglePanel("sponsor")
     },

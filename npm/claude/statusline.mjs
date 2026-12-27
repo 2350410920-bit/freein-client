@@ -33,7 +33,14 @@ const SEEN = join(CACHE_DIR, "impression-" + SURFACE + ".seen");
 const INSTALL_FILE = join(HOME, ".freein", "install");
 const OC_STATE = join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "opencrater", "state.json");
 const TTL_SECONDS = 30 * 24 * 3600;
-const REFRESH_EVERY_MS = 10 * 60 * 1000;
+// The endpoint decides how often a line may repaint: `interval_seconds` on the ad response, with
+// ten minutes when it is absent (an older endpoint). Never a constant of our own, because the
+// redraw cadence is a server setting - 60 seconds on the surfaces where it is switched on.
+const DEFAULT_INTERVAL_MS = 10 * 60 * 1000;
+function refreshEveryMs() {
+  const secs = Number((readJson(AD_FILE) || {}).interval_seconds);
+  return Number.isFinite(secs) && secs > 0 ? Math.max(2, secs) * 1000 : DEFAULT_INTERVAL_MS;
+}
 const LINK_HOSTS = new Set(["iTerm.app", "WezTerm", "vscode", "ghostty", "Hyper", "Tabby"]);
 const BOLD = "\x1b[1m", DIM = "\x1b[2m", RESET = "\x1b[0m";
 
@@ -191,7 +198,7 @@ async function main() {
 
   const now = Date.now();
   const stamp = Number((() => { try { return readFileSync(STAMP, "utf8").trim(); } catch { return 0; } })()) || 0;
-  if (now - stamp >= REFRESH_EVERY_MS) {
+  if (now - stamp >= refreshEveryMs()) {
     try { writeFileSync(STAMP, String(now)); } catch {}
     detach("--refresh");
   }

@@ -19,7 +19,10 @@ const id = "freein-opencode"
 const BASE = process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev/v1"
 const SURFACE = "opencode.tui.line"
 const STORE = process.env.FREEIN_STORE || join(homedir(), ".config", "opencode", "freein.json")
-const REFRESH_MS = 10 * 60 * 1000
+// The endpoint decides the cadence: `interval_seconds` on the ad response, ten minutes when it
+// is absent. The redraw flag makes that 60 seconds on this surface, so the poll follows the
+// server instead of a constant of our own.
+const DEFAULT_REFRESH_MS = 10 * 60 * 1000
 // The ledger the server half reads. Written on every card that goes up and cleared when the feed
 // has nothing to draw, so the header is claimed only against a card that is really on screen.
 const LEDGER = process.env.FREEIN_SURFACE_LEDGER || join(homedir(), ".config", "freein", "surface.json")
@@ -127,7 +130,9 @@ const tui = async (api: TuiPluginApi) => {
         headers: { accept: "application/json", authorization: "Bearer " + t },
       })
       if (!res.ok) return
-      const body = (await res.json()) as { ad?: Ad | null }
+      const body = (await res.json()) as { ad?: Ad | null; interval_seconds?: number }
+      const secs = Number(body && body.interval_seconds)
+      if (Number.isFinite(secs) && secs > 0) refreshMs = Math.max(2, secs) * 1000
       apply(body.ad || undefined)
     } catch {
       // keep the last good card, and keep saying so: a card that is still up is still drawn
@@ -159,7 +164,14 @@ const tui = async (api: TuiPluginApi) => {
 
   await load()
 
-  const refresh = setInterval(() => void load(), REFRESH_MS)
+  // Repaint on the server's cadence, rescheduling from the response that just arrived.
+  let refreshMs = DEFAULT_REFRESH_MS
+  let refreshTimer: any
+  const schedule = (ms: number) => {
+    if (refreshTimer) clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => void load().then(() => schedule(refreshMs)), ms)
+  }
+  schedule(refreshMs)
   const meter = setInterval(() => void measure(), 1000)
 
   const offIdle = api.event.on("session.idle", () => setShown(true))
@@ -168,7 +180,7 @@ const tui = async (api: TuiPluginApi) => {
   })
 
   api.lifecycle.onDispose(() => {
-    clearInterval(refresh)
+    if (refreshTimer) clearTimeout(refreshTimer)
     clearInterval(meter)
     offIdle()
     offBusy()
@@ -296,7 +308,9 @@ const setup = async (api: any) => {
         headers: { accept: "application/json", authorization: "Bearer " + t },
       })
       if (!res.ok) return
-      const body = (await res.json()) as { ad?: Ad | null }
+      const body = (await res.json()) as { ad?: Ad | null; interval_seconds?: number }
+      const secs = Number(body && body.interval_seconds)
+      if (Number.isFinite(secs) && secs > 0) refreshMs = Math.max(2, secs) * 1000
       apply(body.ad || undefined)
     } catch {
       // keep the last good card, and keep saying so
@@ -378,7 +392,14 @@ const setup = async (api: any) => {
   }
 
   await load()
-  const refresh = setInterval(() => void load(), REFRESH_MS)
+  // Repaint on the server's cadence, rescheduling from the response that just arrived.
+  let refreshMs = DEFAULT_REFRESH_MS
+  let refreshTimer: any
+  const schedule = (ms: number) => {
+    if (refreshTimer) clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => void load().then(() => schedule(refreshMs)), ms)
+  }
+  schedule(refreshMs)
 
   api.ui.slot({ append: "home.footer", render: wantBlock ? block : card })
   api.ui.slot({ append: "session.composer.top", render: wantBlock ? block : card })

@@ -4,5 +4,5 @@ version = "0.1.0"
 contract = "1.23"
 description = "One labelled sponsored line at the bottom of the window."
 entry = "window.js"
-capabilities = ["network"]
+capabilities = ["network", "embeds"]
 license = "MIT"
