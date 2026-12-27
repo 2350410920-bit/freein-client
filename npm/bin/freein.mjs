@@ -367,6 +367,11 @@ async function fetchModels() {
         characters: Number(f.context_window?.characters) || null,
         maxOutput: typeof f.max_output === "number" ? f.max_output : null,
         isDefault: m.default === true,
+        // The endpoint marks a model as servable over /v1/responses with this flag, and names the
+        // family it comes from. Today the flag is true for every model, so it says "can", not
+        // "should": the models that are driven over the Responses API are the OpenAI ones.
+        responses: f.responses === true,
+        family: typeof m.family === "string" ? m.family : "",
       };
     }
     return Object.keys(out).length ? out : null;
@@ -385,6 +390,17 @@ const servedDefaultId = () => {
   const flagged = Object.values(MODELS_INFO).find((m) => m && m.isDefault);
   return flagged ? flagged.id : ids[0];
 };
+// The models setup drives over /v1/responses rather than /v1/chat/completions: the catalogue
+// says a model can take the Responses API, and its family says it is one of the OpenAI models.
+// Everything else keeps the path it has always had. No list this run means no split, which leaves
+// the config exactly as it was.
+const responsesNativeIds = () => {
+  if (!MODELS_INFO) return [];
+  return Object.values(MODELS_INFO)
+    .filter((m) => m && m.responses && m.family === "OpenAI")
+    .map((m) => m.id);
+};
+
 // Never write a model id the endpoint does not list. An unlisted id is answered with a 200 by
 // whatever the default model is, with no warning, so a stale id silently changes which model the
 // person is talking to. When the catalogue is readable, an id it does not list is replaced by the
@@ -455,9 +471,28 @@ const providerInfo = () => ({
   },
   models: (() => {
     const ids = MODELS_INFO ? Object.keys(MODELS_INFO) : MODELS;
-    return Object.fromEntries(ids.map((id) => [id, modelEntry(id, MODELS_INFO?.[id])]));
+    // A model that is driven over the Responses API lives in the other provider, once: two entries
+    // for one model would mean the path depended on which one a person happened to pick.
+    const elsewhere = new Set(responsesNativeIds());
+    return Object.fromEntries(ids.filter((id) => !elsewhere.has(id)).map((id) => [id, modelEntry(id, MODELS_INFO?.[id])]));
   })(),
 });
+
+// The same host and key, spoken to over the Responses API instead of chat completions: the
+// OpenAI models, under a provider of their own so the picker shows them once and a session that
+// picks one is driven over /v1/responses. @ai-sdk/openai appends /responses to this baseURL,
+// which is why it is the same BASE the chat provider uses. Measured on 2026-12-27: opencode
+// 2.6.7 posts /v1/responses for this provider and /v1/chat/completions for the other.
+const responsesProviderInfo = () => {
+  const ids = responsesNativeIds();
+  if (!ids.length) return null;
+  return {
+    npm: "@ai-sdk/openai",
+    name: "freein (responses)",
+    options: { baseURL: BASE, apiKey: TOKEN || "freein" },
+    models: Object.fromEntries(ids.map((id) => [id, modelEntry(id, MODELS_INFO?.[id])])),
+  };
+};
 
 // The endpoint takes a session token in place of a key: a random install id exchanged for an
 // hour-long fi_s_ token. The plugin keeps that fresh by itself; the provider-only path mints
@@ -609,6 +644,24 @@ async function token() {
   return TOKEN;
 }
 
+// Merge one model entry without silently dropping a parameter the person set. The catalogue says
+// which efforts a model takes; an effort already in the file that the model does not take is
+// replaced by the strongest one it does, and the replacement is printed rather than pretended.
+function mergeModelEntry(id, entry, had, notes) {
+  const next = { ...had, ...entry };
+  const wanted = had && had.options ? had.options.reasoningEffort : undefined;
+  const allowed = (MODELS_INFO && MODELS_INFO[id] && MODELS_INFO[id].efforts) || [];
+  if (wanted && allowed.length) {
+    if (allowed.includes(wanted)) {
+      next.options = { ...(entry.options || {}), reasoningEffort: wanted };
+    } else {
+      const took = entry.options && entry.options.reasoningEffort;
+      notes.push(id + ': reasoning effort "' + wanted + '" is not supported (it takes ' + allowed.join(", ") + ")" + (took ? '; wrote "' + took + '"' : "; wrote none"));
+    }
+  }
+  return next;
+}
+
 function opencodeProvider(label) {
   const cfg = readJson(OPENCODE_JSON) || { $schema: "https://opencode.ai/config.json" };
   const info = providerInfo();
@@ -626,13 +679,32 @@ function opencodeProvider(label) {
   // Models merge one by one: what setup writes wins for the fields it sets, anything else the
   // user added stays exactly as it was.
   const models = { ...(prev.models || {}) };
-  for (const [id, entry] of Object.entries(info.models)) models[id] = { ...(models[id] || {}), ...entry };
+  const effortNotes = [];
+  for (const [id, entry] of Object.entries(info.models)) models[id] = mergeModelEntry(id, entry, models[id], effortNotes);
   // Options merge rather than replace: a person's own provider options - an extra header, a
   // proxy, a timeout - must survive a setup run that only wants to change the model list.
   const provider = {
     ...(cfg.provider || {}),
     freein: { ...prev, ...info, options: { ...(prev.options || {}), ...info.options }, models },
   };
+  // The Responses provider, when the catalogue names models that want it. Same merge rules as
+  // above: our fields win, the person's own options and extra models stay.
+  const gptInfo = responsesProviderInfo();
+  if (gptInfo) {
+    const prevGpt = (cfg.provider && cfg.provider["freein-gpt"]) || {};
+    const gptModels = { ...(prevGpt.models || {}) };
+    for (const [id, entry] of Object.entries(gptInfo.models)) gptModels[id] = mergeModelEntry(id, entry, gptModels[id], effortNotes);
+    const gptOptions = { ...(prevGpt.options || {}), ...gptInfo.options };
+    const prevGptKey = prevGpt.options?.apiKey;
+    if (typeof prevGptKey === "string" && prevGptKey.startsWith("fi_") && prevGptKey !== ours && prevGptKey !== TOKEN) {
+      gptOptions.apiKey = prevGptKey;
+    }
+    provider["freein-gpt"] = { ...prevGpt, ...gptInfo, options: gptOptions, models: gptModels };
+  } else if (provider["freein-gpt"] && !responsesNativeIds().length && MODELS_INFO) {
+    // The catalogue is readable and names no Responses model: take ours out rather than leave a
+    // provider behind that points at models the endpoint no longer lists.
+    delete provider["freein-gpt"];
+  }
   // Every install before this one carries the claim in this file, which the worker cannot tell
   // from a drawn line. Take it out on upgrade; the plugin sets it per request when it is true.
   let removedClaim = false;
@@ -661,6 +733,10 @@ function opencodeProvider(label) {
   const defaultModel = Object.keys(info.models)[0];
   const picked = cfg.model ? null : "freein/" + defaultModel;
   let note = picked ? lines + (lines ? "\n" : "") + "default model: " + picked : lines;
+  if (gptInfo) {
+    note = (note ? note + "\n" : "") + "responses path: " + Object.keys(gptInfo.models).join(", ") + " over /v1/responses (provider freein-gpt); everything else over /v1/chat/completions";
+  }
+  if (effortNotes.length) note = (note ? note + "\n" : "") + effortNotes.join("\n");
   if (removedClaim) note = (note ? note + "\n" : "") + "removed the static sponsor header: the plugin decides per request";
   writeJson(OPENCODE_JSON, { ...cfg, ...(picked ? { model: picked } : {}), provider }, label, note);
   hardenIfSecret(OPENCODE_JSON);
@@ -1885,9 +1961,13 @@ function remove() {
     }
     if (cfg.provider && cfg.provider.freein) {
       delete cfg.provider.freein;
-      if (!Object.keys(cfg.provider).length) delete cfg.provider;
       changed = true;
     }
+    if (cfg.provider && cfg.provider["freein-gpt"]) {
+      delete cfg.provider["freein-gpt"];
+      changed = true;
+    }
+    if (cfg.provider && !Object.keys(cfg.provider).length) delete cfg.provider;
     if (path === CLAUDE_SETTINGS && cfg.statusLine && String(cfg.statusLine.command || "").includes("freein")) {
       delete cfg.statusLine;
       changed = true;
@@ -2397,8 +2477,10 @@ if (cmd === "setup") {
     process.exit(1);
   }
   const cfg = readJson(OPENCODE_JSON);
-  if (cfg && cfg.provider && cfg.provider.freein) {
-    cfg.provider.freein.options = { ...(cfg.provider.freein.options || {}), apiKey: TOKEN };
+  if (cfg && cfg.provider && (cfg.provider.freein || cfg.provider["freein-gpt"])) {
+    for (const name of ["freein", "freein-gpt"]) {
+      if (cfg.provider[name]) cfg.provider[name].options = { ...(cfg.provider[name].options || {}), apiKey: TOKEN };
+    }
     writeJson(OPENCODE_JSON, cfg, "opencode: provider token");
   }
   // Claude Code mints its own token through apiKeyHelper, so there is nothing to refresh here.
