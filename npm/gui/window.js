@@ -71,9 +71,21 @@ module.exports = plugin.defineWindow((ctx) => {
   // with its own document, so a creative runs on our own origin rather than as script inside the
   // app. The host owns the engine and the URL policy, so every failure falls back to the ui.* card.
   const embeds = svc("Embeds")
+  // The card fills the sponsor panel: the panel is the placement, so an ad sitting as a small strip
+  // in a wide empty area wastes the space and reads as broken. The page decides which creative unit
+  // it draws from its own viewport (300x600 half page when it is tall enough, 300x250 when it is
+  // not), so the frame carries no fixed creative box, only the surface it is.
+  const EMBED_W = 300
+  const EMBED_H = 600
   const EMBED_PAGE = "https://freein-ai.pages.dev/ad?surface=" + encodeURIComponent(SURFACE_CARD)
-  const EMBED_W = 320
-  const EMBED_H = 120
+  // The units a page may report it painted. An impression carries the box the page really drew, so
+  // the ledger records the size that was on screen rather than the size this half hoped for.
+  const UNIT_BOXES = { "300x600": { w: 300, h: 600 }, "300x250": { w: 300, h: 250 }, "320x120": { w: 320, h: 120 } }
+  const boxOf = (payload) => {
+    const b = payload && payload.box
+    if (b && UNIT_BOXES[b.w + "x" + b.h]) return UNIT_BOXES[b.w + "x" + b.h]
+    return { w: EMBED_W, h: EMBED_H }
+  }
   let embedId = ""
   let embedOn = false
   let embedWired = false
@@ -222,7 +234,7 @@ module.exports = plugin.defineWindow((ctx) => {
           json: {
             token,
             surface: payload.surface || SURFACE_CARD,
-            box: { w: EMBED_W, h: EMBED_H },
+            box: boxOf(payload),
             fit: "none",
             visible_ms: visible,
           },
@@ -356,7 +368,10 @@ module.exports = plugin.defineWindow((ctx) => {
     // creative itself and reports what it painted; this half never claims an impression for it.
     if (embedOn && embedId) {
       cardDrew = true
-      return ui.embed({ embed: embedId, w: "full", h: EMBED_H, radius: 10 })
+      // Full width and full height of the panel slot, not a fixed strip: the page fills it edge to
+      // edge and picks the unit that fits. The panel is a side region of its own, so this covers
+      // the panel and nothing else - never the chat or the editor.
+      return ui.embed({ embed: embedId, w: "full", h: "full", radius: 10 })
     }
     // The house ad ("this ad slot is for sale") is shown here too: the banner draws it, and a
     // panel that opens empty looks broken. Anything else still needs a real ad.
