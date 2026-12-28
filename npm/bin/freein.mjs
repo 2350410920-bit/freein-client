@@ -126,7 +126,7 @@ async function latestManifest() {
 // What /v1/models publishes today. A picker that lists an id we no longer advertise is a
 // promise we do not keep, so this list follows the endpoint: the old deepseek-v4.1-1214 still
 // resolves as an alias, but it is not advertised and nothing we write should name it.
-const MODELS = ["freein-coder", "deepseek-v4.1-flash", "qwen4-35b-a3b", "qwen3.8-27b"];
+const MODELS = ["freein-coder", "deepseek-v4.1-flash", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"];
 
 // A stub on the registry (the placeholder npm leaves while a staged publish is being released)
 // installs nothing useful: refuse to run rather than write half a config from it.

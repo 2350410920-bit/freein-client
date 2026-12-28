@@ -9,7 +9,7 @@ import { Model, Plugin, Provider } from "@opencode/plugin"
 import { randomBytes } from "node:crypto"
 
 const BASE = process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev/v1"
-const MODELS = ["freein-coder", "deepseek-v4.1-flash", "qwen4-35b-a3b", "qwen3.8-27b"]
+const MODELS = ["freein-coder", "deepseek-v4.1-flash", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"]
 const PLACEHOLDER = "freein-session"
 
 type Cred = { install: string; token?: string; expires_at?: number }

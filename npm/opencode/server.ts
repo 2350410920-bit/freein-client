@@ -30,7 +30,7 @@ function userAgent(): string {
 
 const BASE = process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev/v1"
 const STORE = process.env.FREEIN_STORE || join(homedir(), ".config", "opencode", "freein.json")
-const MODELS = ["freein-coder", "deepseek-v4.1-flash", "qwen4-35b-a3b", "qwen3.8-27b"]
+const MODELS = ["freein-coder", "deepseek-v4.1-flash", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"]
 
 type Cred = { install: string; token?: string; expires_at?: number }
 

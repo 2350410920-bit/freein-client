@@ -22,8 +22,6 @@
         models:
           - id: freein-coder
           - id: deepseek-v4.1-flash
-          - id: qwen4-35b-a3b
-          - id: qwen3.8-27b
 - id: agent-default-model
   config:
     provider: freein
