@@ -1174,10 +1174,18 @@ const CODEX_MODEL = "freein-coder";
 const CODEX_CHAT_WIRE_MAX = [0, 98, 0];
 
 function codexVersion() {
-  if (!have("codex")) return null;
-  const r = spawnSync("codex", ["--version"], { encoding: "utf8" });
+  const bin = codexBinary();
+  if (!bin) return null;
+  const r = spawnSync(bin, ["--version"], { encoding: "utf8" });
   const m = (r.stdout || "").match(/(\d+)\.(\d+)\.(\d+)/);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+// The codex we ask for a version and a catalog: the one on PATH when there is one, otherwise the
+// one the ChatGPT desktop app bundles. Same binary, same config home - only the path differs.
+function codexBinary() {
+  if (have("codex")) return "codex";
+  return existsSync(CHATGPT_CODEX) ? CHATGPT_CODEX : null;
 }
 
 function cmpVersion(a, b) {
@@ -1202,7 +1210,7 @@ const CODEX_DOTENV = join(HOME, ".codex", ".env");
 // catalog, so both are candidates.
 function codexBinaries() {
   const which = spawnSync("sh", ["-c", "command -v codex"], { encoding: "utf8" }).stdout.trim();
-  if (!which) return [];
+  if (!which) return existsSync(CHATGPT_CODEX) ? [CHATGPT_CODEX] : [];
   let real = which;
   try {
     real = realpathSync(which);
@@ -1522,12 +1530,61 @@ function codexStatus() {
 
 // The Claude desktop app keeps its own per-user encrypted credential store, so setup prints the
 // values to paste instead of writing its config.
+//
+// macOS and Windows install into fixed places. The Linux build (beta) comes from Anthropic's apt
+// repo as the claude-desktop package: /usr/bin/claude-desktop is its launcher, /usr/lib/claude-desktop
+// holds the app, and com.anthropic.Claude.desktop is its desktop entry. It is Electron with
+// productName "Claude", so its user data directory is ~/.config/Claude - the same directory that
+// holds claude_desktop_config.json - and a Flatpak keeps that directory inside its sandbox at
+// ~/.var/app/<id>/config/Claude. Read off the package itself (claude-desktop 20.3155.2), not
+// assumed from the macOS path.
 function claudeDesktopPresent() {
-  return (
+  if (
     existsSync("/Applications/Claude.app") ||
     existsSync(join(HOME, "AppData", "Local", "AnthropicClaude")) ||
-    existsSync(join(HOME, "Library", "Application Support", "Claude"))
-  );
+    existsSync(join(HOME, "Library", "Application Support", "Claude")) ||
+    existsSync("/usr/bin/claude-desktop") ||
+    existsSync("/usr/lib/claude-desktop") ||
+    existsSync(join(HOME, ".config", "Claude"))
+  )
+    return true;
+  // A Flatpak keeps the app's config inside its own sandbox, and an exported desktop entry names
+  // the app; either one is the app's own evidence, the way the macOS bundle is.
+  const varApps = join(HOME, ".var", "app");
+  try {
+    if (readdirSync(varApps).some((n) => existsSync(join(varApps, n, "config", "Claude")))) return true;
+  } catch {}
+  for (const dir of [join(HOME, ".local", "share", "applications"), "/usr/share/applications"]) {
+    try {
+      if (readdirSync(dir).some((n) => /^(com\.anthropic\.)?claude(-desktop)?\.desktop$/i.test(n))) return true;
+    } catch {}
+  }
+  return false;
+}
+
+// The ChatGPT desktop app for Linux (preview) bundles its own codex and never puts `codex` on
+// PATH, so its binary on PATH cannot be the signal. The package installs /usr/bin/chatgpt, the app
+// under /usr/lib/chatgpt (with resources/codex inside it), and a chatgpt.desktop entry; the app is
+// Electron with productName "Codex", so its user data directory is ~/.config/Codex, and a Flatpak
+// keeps that inside its sandbox. Checked against the package itself (chatgpt 26.1218.51550).
+const CHATGPT_CODEX = "/usr/lib/chatgpt/resources/codex";
+function chatgptDesktopPresent() {
+  if (
+    existsSync("/usr/bin/chatgpt") ||
+    existsSync("/usr/lib/chatgpt") ||
+    existsSync(join(HOME, ".config", "Codex"))
+  )
+    return true;
+  const varApps = join(HOME, ".var", "app");
+  try {
+    if (readdirSync(varApps).some((n) => existsSync(join(varApps, n, "config", "Codex")))) return true;
+  } catch {}
+  for (const dir of [join(HOME, ".local", "share", "applications"), "/usr/share/applications"]) {
+    try {
+      if (readdirSync(dir).some((n) => /^chatgpt\.desktop$/i.test(n))) return true;
+    } catch {}
+  }
+  return false;
 }
 
 // The desktop app's own evidence: where the app installs itself, or its desktop entry. The CLI's
@@ -1557,6 +1614,10 @@ function detect() {
     "OpenCode Desktop": opencodeDesktopPresent(),
     "Claude Code": have("claude") || existsSync(join(HOME, ".claude")),
     "Claude Desktop": claudeDesktopPresent(),
+    // The app bundles its own codex and resolves CODEX_HOME the way the CLI does ($CODEX_HOME or
+    // ~/.codex), so the wiring below is the codex wiring; the row exists because the app never
+    // puts `codex` on PATH, and without it that machine looked like it had no codex at all.
+    "ChatGPT desktop": chatgptDesktopPresent(),
     dsh: have("dsh"),
     "DeepSeek Harness Desktop": desktopAppPresent(),
     Codex: have("codex"),
@@ -1685,6 +1746,12 @@ async function setup() {
         "the banner inside the app is not verified yet",
       ];
       entry.surface = "same bundle, added inside the app";
+    } else if (name === "ChatGPT desktop") {
+      // Same file, same schema: the app's bundled codex reads ~/.codex/config.toml, so this is the
+      // codex wiring reached through the app's own binary when `codex` is not on PATH.
+      entry.provider = codexProvider(TOKEN);
+      entry.surface = "the answer line: one labelled line at the top of the reply";
+      if (entry.provider === "wired") entry.providerHow = "key in ~/.codex/.env, written by setup; the app's own codex reads it";
     } else if (name === "Codex") {
       entry.provider = codexProvider(TOKEN);
       entry.surface = "the answer line: one labelled line at the top of the reply";
@@ -1809,7 +1876,7 @@ function status() {
     } else if (name === "Claude Desktop") {
       out[name] = {
         provider: "in the app",
-        providerHow: "values printed by freein setup --verbose",
+        providerHow: "values printed by freein setup",
         surface: "answer line only: the app draws no status line",
         short: "answer line only",
       };
@@ -1829,6 +1896,9 @@ function status() {
       };
     } else if (name === "Codex") {
       out[name] = codexStatus();
+    } else if (name === "ChatGPT desktop") {
+      out[name] = codexStatus();
+      out[name].providerHow = "~/.codex/config.toml, read by the app's bundled codex";
     }
   }
   // Say how a config-only harness was found, so the row does not read as a binary that vanished.
@@ -2306,6 +2376,7 @@ const DISPLAY = {
   "DeepSeek Harness Desktop": "DeepSeek app",
   "Claude Code": "Claude Code",
   "Claude Desktop": "Claude Desktop",
+  "ChatGPT desktop": "ChatGPT app",
   Codex: "Codex",
 };
 
@@ -2316,6 +2387,7 @@ const SURFACE_SHORT = {
   dsh: "banner above the composer",
   "Claude Code": "status line + models",
   "Claude Desktop": "answer line only",
+  "ChatGPT desktop": "answer line in the reply",
   Codex: "answer line in the reply",
   "DeepSeek Harness Desktop": "same bundle, in the app",
 };
@@ -2541,6 +2613,13 @@ if (cmd === "setup") {
         if (!noOpenCrater && !providerOnly) extra.push("turn it on with: freein setup --opencrater");
       }
       if (surfaces["DeepSeek Harness Desktop"]) extra.push("banner inside the DeepSeek app: not verified yet");
+      // The desktop app's config is never written, so the values to paste are the whole deliverable.
+      // Printing them only under --verbose left a person with a row and nothing to do with it, and
+      // on Linux that row is the only place the app is ever mentioned.
+      if (surfaces["Claude Desktop"]) {
+        extra.push("Claude Desktop: paste these in the app's gateway settings");
+        for (const line of claudeDesktop()) extra.push("  " + line);
+      }
       if (extra.length) {
         console.log();
         for (const l of extra) for (const w of wrap(l, cols() - 4)) console.log("  " + c.dim(w));
