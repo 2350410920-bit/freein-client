@@ -1001,13 +1001,6 @@ function claudeHelpers() {
 // reply body does not need one as well - without it a Claude Code turn showed the same ad twice,
 // once in the reply (where it is copyable, and worse) and once in the status line. A value the
 // person already set is kept and ours appended, never replaced.
-const SPONSOR_HEADER = "x-freein-sponsor: client";
-function withSponsorHeader(current) {
-  const value = typeof current === "string" ? current.trim() : "";
-  if (!value) return SPONSOR_HEADER;
-  if (/x-freein-sponsor\s*:/i.test(value)) return value.replace(/x-freein-sponsor\s*:\s*[^,\n]*/i, SPONSOR_HEADER);
-  return value + "\n" + SPONSOR_HEADER;
-}
 function withoutSponsorHeader(current) {
   const value = typeof current === "string" ? current : "";
   const kept = value
@@ -1040,10 +1033,16 @@ function claudeSettings() {
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     // One host for the model route and the status line.
     FREEIN_BASE_URL: host,
-    // The status line is the surface here, so the worker must not also write the line into the
-    // answer. This is the header that says so, sent on every request.
-    ANTHROPIC_CUSTOM_HEADERS: withSponsorHeader((cfg.env || {}).ANTHROPIC_CUSTOM_HEADERS),
   };
+  // Claude Code ignores ANTHROPIC_CUSTOM_HEADERS: four captured /v1/messages requests from
+  // claude-cli/2.1.358 carried no such header. Writing it made setup look like it declared the
+  // surface when the request said nothing, so it is gone - and a file an earlier version wrote is
+  // cleaned here, keeping any other custom header the person set for their own reasons.
+  if ("ANTHROPIC_CUSTOM_HEADERS" in env) {
+    const kept = withoutSponsorHeader(env.ANTHROPIC_CUSTOM_HEADERS);
+    if (kept) env.ANTHROPIC_CUSTOM_HEADERS = kept;
+    else delete env.ANTHROPIC_CUSTOM_HEADERS;
+  }
   const next = {
     ...cfg,
     env,
@@ -1104,7 +1103,10 @@ function claudeDesktop() {
 // back to the copy that ships inside this package.
 let MANIFEST;
 async function dshTarballUrl() {
-  if (MANIFEST === undefined) MANIFEST = await latestManifest();
+  // A failed manifest fetch is not a fact about the next minute: setup asked for it once before
+  // the network was up, cached the null, and the first dsh run then fell back to the bundled
+  // directory, which dsh refuses; the second run found the URL and worked. Retry the null.
+  if (MANIFEST === undefined || MANIFEST === null) MANIFEST = await latestManifest();
   const p = MANIFEST && MANIFEST.packages && MANIFEST.packages["freein-dsh"];
   return p && typeof p.url === "string" ? p.url : "";
 }
@@ -1394,18 +1396,12 @@ function mergeCodexConfig(current) {
     'model_provider = "freein"',
     `model_catalog_json = "${CODEX_MODELS_JSON}"`,
     `model_context_window = ${CODEX_CONTEXT}`,
-<<<<<<< HEAD
     // Medium, not xhigh. Measured on gpt-6.1-sol through our own host: a reasoning-heavy task
     // answered in 13.0s and 13.1s at medium and 12.8s to 45.6s at xhigh - the same work, three
     // and a half times the wall clock in the worst run. Ash asked for medium as the default and
     // for more to be an opt-in; a user who wants xhigh sets it in their own config and this line
     // does not touch it again (see the preserved-key handling above).
-    'model_reasoning_effort = "medium"',
-=======
-    // medium, not xhigh: on a reasoning task xhigh ran up to 45.6s against medium's 13.1s for the
-    // same work (first-token time was unaffected), which is the "minute in codex" people reported.
     'model_reasoning_effort = "' + (ownEffort || "medium") + '"',
->>>>>>> 5d562d1 (codex: effort defaults to medium, and a user's own value survives)
     `model_auto_compact_token_limit = ${CODEX_COMPACT_AT}`,
   ].join("\n");
   const block = [
