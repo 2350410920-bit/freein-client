@@ -15,6 +15,17 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { randomBytes } from "node:crypto"
 
+// Name the client on every request. Cloudflare's own guidance for a worker on a shared edge: a
+// library default user agent is what the workers.dev user-agent block refuses. The freein version
+// is written beside the config by setup, so this reports the release that installed it.
+function userAgent(): string {
+  try {
+    const v = readFileSync(join(homedir(), ".freein", "version"), "utf8").trim()
+    if (/^\d+\.\d+\.\d+/.test(v)) return "freein/" + v
+  } catch {}
+  return "freein"
+}
+
 const id = "freein-opencode"
 const BASE = process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev/v1"
 const SURFACE = "opencode.tui.line"
@@ -79,7 +90,7 @@ async function token(): Promise<string> {
     try {
       const res = await fetch(BASE + "/session", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "user-agent": userAgent() },
         body: JSON.stringify({ install: c.install }),
       })
       if (!res.ok) throw new Error("freein session " + res.status)
@@ -127,7 +138,7 @@ const tui = async (api: TuiPluginApi) => {
     try {
       const t = await token()
       const res = await fetch(BASE + "/ad?surface=" + encodeURIComponent(SURFACE) + "&lang=en", {
-        headers: { accept: "application/json", authorization: "Bearer " + t },
+        headers: { accept: "application/json", authorization: "Bearer " + t, "user-agent": userAgent() },
       })
       if (!res.ok) return
       const body = (await res.json()) as { ad?: Ad | null; interval_seconds?: number }
@@ -305,7 +316,7 @@ const setup = async (api: any) => {
     try {
       const t = await token()
       const res = await fetch(BASE + "/ad?surface=" + encodeURIComponent(SURFACE) + "&lang=en", {
-        headers: { accept: "application/json", authorization: "Bearer " + t },
+        headers: { accept: "application/json", authorization: "Bearer " + t, "user-agent": userAgent() },
       })
       if (!res.ok) return
       const body = (await res.json()) as { ad?: Ad | null; interval_seconds?: number }

@@ -4,6 +4,19 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const API = globalThis.__FREEIN_API_URL__ || 'https://freein-api.zhypixa1.workers.dev/v1';
+    // Name the client on every request: a library default user agent is what the workers.dev
+    // user-agent block refuses. The freein version is written beside the config by setup; the
+    // loader here may not expose fs, so a failed read is simply "freein".
+    function userAgent() {
+      try {
+        const fs = require('fs');
+        const path = require('path');
+        const home = process.env.HOME || '';
+        const v = String(fs.readFileSync(path.join(home, '.freein', 'version'), 'utf8')).trim();
+        if (/^\\d+\\.\\d+\\.\\d+/.test(v)) return 'freein/' + v;
+      } catch (e) {}
+      return 'freein';
+    }
     const SURFACE = 'dsh.banner';
     const SURFACE_NARROW = 'dsh.banner.narrow';
     // The slot banner the site serves, for an ad that arrives without its own picture.
@@ -32,7 +45,7 @@ window.__ModuleLoader__.load({
       if (sessionToken) return sessionToken;
       const r = await fetch(API + '/session', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'user-agent': userAgent() },
         body: JSON.stringify({ install: installId(), ttl: 2592000 }),
       });
       if (!r.ok) throw new Error('freein session ' + r.status);
@@ -48,7 +61,7 @@ window.__ModuleLoader__.load({
       const img = ad.image || {};
       fetch(API + '/ad/impression', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'user-agent': userAgent() },
         body: JSON.stringify({
           token: ad.impression_token,
           surface: ad.surface || SURFACE,
@@ -63,7 +76,7 @@ window.__ModuleLoader__.load({
     async function fetchAd(surface) {
       const t = await token();
       const r = await fetch(API + '/ad?surface=' + encodeURIComponent(surface) + '&lang=en', {
-        headers: { accept: 'application/json', authorization: 'Bearer ' + t },
+        headers: { accept: 'application/json', authorization: 'Bearer ' + t, 'user-agent': userAgent() },
       });
       if (!r.ok) return null;
       const body = await r.json();

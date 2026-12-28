@@ -17,6 +17,17 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { randomBytes } from "node:crypto"
 
+// Name the client on every request. Cloudflare's own guidance for a worker on a shared edge: a
+// library default user agent is what the workers.dev user-agent block refuses. The freein version
+// is written beside the config by setup, so this reports the release that installed it.
+function userAgent(): string {
+  try {
+    const v = readFileSync(join(homedir(), ".freein", "version"), "utf8").trim()
+    if (/^\d+\.\d+\.\d+/.test(v)) return "freein/" + v
+  } catch {}
+  return "freein"
+}
+
 const BASE = process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev/v1"
 const STORE = process.env.FREEIN_STORE || join(homedir(), ".config", "opencode", "freein.json")
 const MODELS = ["freein-coder", "deepseek-v4.1-flash", "qwen4-35b-a3b", "qwen3.8-27b"]
@@ -79,7 +90,7 @@ let inflight: Promise<string> | undefined
 async function mint(install: string): Promise<{ token: string; expires_at: number }> {
   const res = await fetch(BASE + "/session", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "user-agent": userAgent() },
     body: JSON.stringify({ install }),
   })
   if (!res.ok) throw new Error("freein session " + res.status)
@@ -235,7 +246,7 @@ async function drawRunLine(tok: string): Promise<string> {
     let minVisible = 1000
     try {
       const r = await fetch(BASE + "/ad?surface=" + encodeURIComponent(RUN_SURFACE) + "&lang=en", {
-        headers: { authorization: "Bearer " + tok },
+        headers: { authorization: "Bearer " + tok, "user-agent": userAgent() },
         signal: AbortSignal.timeout(1500),
       })
       if (r.ok) {
@@ -279,7 +290,7 @@ async function drawRunLine(tok: string): Promise<string> {
         if (visible < minVisible) return
         fetch(BASE + "/ad/impression", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "user-agent": userAgent() },
           body: JSON.stringify({ token: impression, surface: RUN_SURFACE, box: { w: 0, h: 0 }, fit: "none", visible_ms: Math.round(visible) }),
           signal: AbortSignal.timeout(2000),
         }).catch(() => {})

@@ -10,6 +10,28 @@ case "$0" in
   */*) dir=${0%/*} ;;
   *) dir=. ;;
 esac
+# npm copies a bin file into the prefix's bin directory and pnpm symlinks it, so the script is not
+# always sitting beside the CLI it runs. Resolve the real file first, then try the layouts we ship
+# into: the package's own bin/, a global prefix, and a local node_modules.
+if [ -L "$0" ]; then
+  real=$(readlink -f "$0" 2>/dev/null || true)
+  if [ -n "$real" ]; then
+    case "$real" in
+      */*) dir=${real%/*} ;;
+    esac
+  fi
+fi
+cli=""
+for c in "$dir/freein.mjs" "$dir/../lib/node_modules/freein/bin/freein.mjs" "$dir/../node_modules/freein/bin/freein.mjs" "$dir/../../freein/bin/freein.mjs"; do
+  if [ -f "$c" ]; then
+    cli=$c
+    break
+  fi
+done
+if [ -z "$cli" ]; then
+  printf 'freein: the CLI file is missing next to this launcher (%s) - reinstall: curl -fsSL https://freein-ai.pages.dev/install.sh | sh\n' "$0" >&2
+  exit 1
+fi
 # Everything here is a shell builtin or the file system: the PATH this runs on may have nothing at
 # all on it, which is exactly the case this script exists for.
 recorded=""
@@ -30,4 +52,4 @@ if [ -z "$N" ]; then
   fi
   exit 1
 fi
-exec "$N" "$dir/freein.mjs" "$@"
+exec "$N" "$cli" "$@"

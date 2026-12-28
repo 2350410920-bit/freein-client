@@ -109,11 +109,22 @@ module.exports = plugin.defineWindow((ctx) => {
     return s
   }
 
+  // The freein version is written beside the config by setup; without it, "freein" still names us.
+  const userAgent = () => {
+    try {
+      const v = String(store ? store.Value("freein.version", "").Get() : "").trim()
+      if (/^\d+\.\d+\.\d+/.test(v)) return "freein/" + v
+    } catch (err) {}
+    return "freein"
+  }
   const call = async (path, options) => {
     const http = svc("Http")
     if (!http) return undefined
     try {
-      return await http.FetchAsync({ url: BASE + path, timeout: 6, ...options })
+      // Name the client on every request: a library default user agent is what the workers.dev
+      // user-agent block refuses.
+      const headers = { "user-agent": userAgent(), ...(options && options.headers) }
+      return await http.FetchAsync({ url: BASE + path, timeout: 6, ...options, headers })
     } catch (err) {
       return undefined
     }

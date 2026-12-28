@@ -93,6 +93,10 @@ const BASE = process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev/v1";
 // than from the npm registry is what keeps a fresh install off a registry that refuses a version
 // younger than 24 hours (pnpm 12) and quietly hands back an older one.
 const HOST = (process.env.FREEIN_HOST || BASE.replace(/\/v1$/, "")).replace(/\/$/, "");
+// Cloudflare's own guidance for a worker behind a shared edge: name the client. A library default
+// user agent is exactly what the workers.dev user-agent block refuses, so every request this CLI
+// makes says who it is.
+const USER_AGENT = "freein/" + (VERSION || "unknown");
 // What to say to someone who has freein but no harness for it to wire. It names the tools and
 // points at the page that says how to install each one: "install opencode, Claude Code, dsh or
 // Codex" alone leaves a person who came for Claude Code to work out the rest themselves.
@@ -111,7 +115,7 @@ function proxyNotice() {
 
 async function latestManifest() {
   try {
-    const r = await fetch(HOST + "/install/latest.json", { cache: "no-store" });
+    const r = await fetch(HOST + "/install/latest.json", { cache: "no-store", headers: { "user-agent": USER_AGENT } });
     if (!r.ok) return null;
     const body = await r.json();
     return body && body.packages && body.packages.freein ? body : null;
@@ -350,7 +354,7 @@ let MODELS_INFO = null;
 async function fetchModels() {
   try {
     const t = await token();
-    const r = await fetch(BASE + "/models", { headers: { accept: "application/json", authorization: "Bearer " + t } });
+    const r = await fetch(BASE + "/models", { headers: { accept: "application/json", authorization: "Bearer " + t, "user-agent": USER_AGENT } });
     if (!r.ok) return null;
     const body = await r.json();
     const list = Array.isArray(body?.data) ? body.data : [];
@@ -624,7 +628,7 @@ async function sessionToken() {
   } catch {}
   const r = await fetch(BASE + "/session", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "user-agent": USER_AGENT },
     body: JSON.stringify({ install: installId(), ttl: TTL_SECONDS }),
   });
   if (!r.ok) throw new Error("session " + r.status);
@@ -1380,7 +1384,10 @@ function mergeCodexConfig(current) {
     'env_key = "FREEIN_API_KEY"',
     "request_max_retries = 2",
     "stream_max_retries = 2",
-    "stream_idle_timeout_ms = 60000",
+    // Twice the worker's 60-second walk budget. At 60,000 the client's own idle timer fires at the
+    // same instant as ours and a codex user sees a client timeout instead of the typed error we
+    // send; anything from 90,000 up leaves us room to answer first.
+    "stream_idle_timeout_ms = 120000",
   ].join("\n");
   const rest = out.join("\n").trim();
   return head + "\n\n" + (rest ? rest + "\n\n" : "") + block + "\n";
@@ -1591,6 +1598,14 @@ function resetRegistrations() {
 }
 
 async function setup() {
+  // The version, beside the config, for the clients that report a user agent: a plugin loaded by
+  // another program later can say "freein/<version>" without knowing where this package lives.
+  if (!dryRun) {
+    try {
+      mkdirSync(FREEIN_HOME, { recursive: true });
+      writeFileSync(join(FREEIN_HOME, "version"), VERSION + "\n");
+    } catch {}
+  }
   try {
     await token();
   } catch (err) {

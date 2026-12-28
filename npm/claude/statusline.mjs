@@ -25,6 +25,15 @@ import { randomBytes } from "node:crypto";
 const HOME = process.env.HOME || homedir();
 const BASE = (process.env.FREEIN_BASE_URL || "https://freein-ai.pages.dev").replace(/\/+$/, "").replace(/\/v1$/, "");
 const SURFACE = "cc.statusline";
+// Name the client on every request: a library default user agent is what the workers.dev
+// user-agent block refuses. The freein version is written beside these helpers by setup.
+function userAgent() {
+  try {
+    const v = readFileSync(join(HOME, ".freein", "version"), "utf8").trim();
+    if (/^\d+\.\d+\.\d+/.test(v)) return "freein/" + v;
+  } catch {}
+  return "freein";
+}
 const CACHE_DIR = join(process.env.XDG_CACHE_HOME || join(HOME, ".cache"), "freein");
 const AD_FILE = join(CACHE_DIR, "ad-" + SURFACE + ".json");
 const TOKEN_FILE = join(CACHE_DIR, "session-" + SURFACE + ".json");
@@ -80,7 +89,7 @@ async function mint(now) {
   try {
     const r = await fetch(BASE + "/v1/session", {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
+      headers: { "content-type": "application/json", accept: "application/json", "user-agent": userAgent() },
       body: JSON.stringify({ install: installId(), ttl: TTL_SECONDS }),
       signal: AbortSignal.timeout(4000),
     });
@@ -99,7 +108,7 @@ async function refresh() {
   if (!token) return;
   try {
     const r = await fetch(BASE + "/v1/ad?surface=" + SURFACE + "&lang=en", {
-      headers: { accept: "application/json", authorization: "Bearer " + token },
+      headers: { accept: "application/json", authorization: "Bearer " + token, "user-agent": userAgent() },
       signal: AbortSignal.timeout(4000),
     });
     if (!r.ok) return;
@@ -133,7 +142,7 @@ function impression() {
   const body = JSON.stringify({ token, surface: SURFACE, box: { w: 0, h: 0 }, fit: "none", visible_ms: visible });
   fetch(BASE + "/v1/ad/impression", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "user-agent": userAgent() },
     body,
     signal: AbortSignal.timeout(4000),
   }).catch(() => {});
