@@ -1374,6 +1374,19 @@ function mergeCodexConfig(current) {
     if (section === null && kv && own.has(kv[1])) continue;
     out.push(line);
   }
+  // A user who set their own effort keeps it: ours is a default, not a policy. Read before any
+  // section header, because a value under a table is not the top-level key codex reads.
+  let ownEffort = null;
+  {
+    let section = null;
+    for (const line of current.split("\n")) {
+      const header = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+      if (header) { section = header[1].trim(); continue; }
+      if (section !== null) continue;
+      const m = /^\s*model_reasoning_effort\s*=\s*"([^"]+)"/.exec(line);
+      if (m) { ownEffort = m[1]; break; }
+    }
+  }
   // The id the endpoint lists, not the id we shipped with: see resolveModelId.
   const model = resolveModelId(CODEX_MODEL, "Codex: model");
   const head = [
@@ -1381,7 +1394,18 @@ function mergeCodexConfig(current) {
     'model_provider = "freein"',
     `model_catalog_json = "${CODEX_MODELS_JSON}"`,
     `model_context_window = ${CODEX_CONTEXT}`,
-    'model_reasoning_effort = "xhigh"',
+<<<<<<< HEAD
+    // Medium, not xhigh. Measured on gpt-6.1-sol through our own host: a reasoning-heavy task
+    // answered in 13.0s and 13.1s at medium and 12.8s to 45.6s at xhigh - the same work, three
+    // and a half times the wall clock in the worst run. Ash asked for medium as the default and
+    // for more to be an opt-in; a user who wants xhigh sets it in their own config and this line
+    // does not touch it again (see the preserved-key handling above).
+    'model_reasoning_effort = "medium"',
+=======
+    // medium, not xhigh: on a reasoning task xhigh ran up to 45.6s against medium's 13.1s for the
+    // same work (first-token time was unaffected), which is the "minute in codex" people reported.
+    'model_reasoning_effort = "' + (ownEffort || "medium") + '"',
+>>>>>>> 5d562d1 (codex: effort defaults to medium, and a user's own value survives)
     `model_auto_compact_token_limit = ${CODEX_COMPACT_AT}`,
   ].join("\n");
   const block = [
