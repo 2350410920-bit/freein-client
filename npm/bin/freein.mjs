@@ -992,6 +992,28 @@ function claudeHelpers() {
 
 // The settings block Claude Code needs. Merged, never replaced: anything else in the user's
 // settings survives, and the backup rule is the same as every other file setup touches.
+// Claude Code sends whatever ANTHROPIC_CUSTOM_HEADERS names on every API request. The status line
+// is this client's own sponsor surface, so the header tells the worker a line is drawn here and the
+// reply body does not need one as well - without it a Claude Code turn showed the same ad twice,
+// once in the reply (where it is copyable, and worse) and once in the status line. A value the
+// person already set is kept and ours appended, never replaced.
+const SPONSOR_HEADER = "x-freein-sponsor: client";
+function withSponsorHeader(current) {
+  const value = typeof current === "string" ? current.trim() : "";
+  if (!value) return SPONSOR_HEADER;
+  if (/x-freein-sponsor\s*:/i.test(value)) return value.replace(/x-freein-sponsor\s*:\s*[^,\n]*/i, SPONSOR_HEADER);
+  return value + "\n" + SPONSOR_HEADER;
+}
+function withoutSponsorHeader(current) {
+  const value = typeof current === "string" ? current : "";
+  const kept = value
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*x-freein-sponsor\s*:/i.test(line))
+    .join("\n")
+    .trim();
+  return kept;
+}
+
 function claudeSettings() {
   for (const h of claudeHelpers()) say("Claude Code: helper", shortPath(h.dest), h.action, h.error, h.action === "failed" ? "write" : undefined);
   const host = BASE.replace(/\/v1$/, "");
@@ -1014,6 +1036,9 @@ function claudeSettings() {
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     // One host for the model route and the status line.
     FREEIN_BASE_URL: host,
+    // The status line is the surface here, so the worker must not also write the line into the
+    // answer. This is the header that says so, sent on every request.
+    ANTHROPIC_CUSTOM_HEADERS: withSponsorHeader((cfg.env || {}).ANTHROPIC_CUSTOM_HEADERS),
   };
   const next = {
     ...cfg,
@@ -1032,6 +1057,18 @@ function claudeSettings() {
     },
   };
   writeJson(CLAUDE_SETTINGS, next, "Claude Code: settings", "env: base url " + host + ", model " + CLAUDE_MODEL_ID + ", context " + CONTEXT_TOKENS);
+  // Fetch the first creative now rather than on the first turn: the status line draws from a cached
+  // ad, and without this the first turn after install shows nothing at all. Bounded, silent, and
+  // it never fails setup - a status line with no ad yet is not an error.
+  if (!dryRun) {
+    try {
+      spawnSync(process.execPath, [CLAUDE_STATUSLINE_JS, "--refresh"], {
+        timeout: 6000,
+        stdio: "ignore",
+        env: { ...process.env, FREEIN_BASE_URL: host },
+      });
+    } catch {}
+  }
   return "one labelled line in the status line";
 }
 
@@ -2023,6 +2060,13 @@ function remove() {
             delete cfg.env[k];
             changed = true;
           }
+        }
+        // The custom-headers value is ours only in part: take our line out and keep the rest.
+        if (typeof cfg.env.ANTHROPIC_CUSTOM_HEADERS === "string" && /x-freein-sponsor\s*:/i.test(cfg.env.ANTHROPIC_CUSTOM_HEADERS)) {
+          const kept = withoutSponsorHeader(cfg.env.ANTHROPIC_CUSTOM_HEADERS);
+          if (kept) cfg.env.ANTHROPIC_CUSTOM_HEADERS = kept;
+          else delete cfg.env.ANTHROPIC_CUSTOM_HEADERS;
+          changed = true;
         }
         if (!Object.keys(cfg.env).length) {
           delete cfg.env;

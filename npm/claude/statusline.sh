@@ -15,7 +15,7 @@ esac
 # that as a hook failure rather than as a status line that simply did not draw.
 N=""
 if [ -f "$dir/node-path" ]; then
-  N=$(cat "$dir/node-path" 2>/dev/null || true)
+  IFS= read -r N < "$dir/node-path" 2>/dev/null || true
 fi
 if [ -z "$N" ] || [ ! -x "$N" ]; then
   N=$(command -v node 2>/dev/null || true)
