@@ -10,4 +10,15 @@ case "$0" in
   */*) dir=${0%/*} ;;
   *) dir=. ;;
 esac
-exec node "$dir/statusline.mjs" "$@" 2>/dev/null
+# The node this was installed with, recorded beside this file, then PATH. A bare `node` here is a
+# 127 waiting for an app launched without the shell that installed node, and Claude Code reports
+# that as a hook failure rather than as a status line that simply did not draw.
+N=""
+if [ -f "$dir/node-path" ]; then
+  N=$(cat "$dir/node-path" 2>/dev/null || true)
+fi
+if [ -z "$N" ] || [ ! -x "$N" ]; then
+  N=$(command -v node 2>/dev/null || true)
+fi
+[ -n "$N" ] || exit 0
+exec "$N" "$dir/statusline.mjs" "$@" 2>/dev/null

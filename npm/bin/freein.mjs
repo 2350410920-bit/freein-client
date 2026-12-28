@@ -939,11 +939,18 @@ const CLAUDE_TOKEN = join(FREEIN_HOME, "claude-token.mjs");
 const INSTALL_MARK = join(FREEIN_HOME, "install.json");
 const CLAUDE_STATUSLINE = join(FREEIN_HOME, "statusline.sh");
 const CLAUDE_STATUSLINE_JS = join(FREEIN_HOME, "statusline.mjs");
+// The helper as a script, and the node it was installed with written beside it. A command string
+// that starts with a bare `node` is resolved against the PATH Claude Code happens to have, and an
+// app opened from the desktop - or a shell that never loaded nvm - does not have it: the helper
+// then exits 127 and the person sees a failed request, not a missing credential.
+const CLAUDE_TOKEN_SH = join(FREEIN_HOME, "claude-token.sh");
+const NODE_PATH_FILE = join(FREEIN_HOME, "node-path");
 
 function claudeHelpers() {
   const out = [];
   for (const [name, dest] of [
     ["claude-token.mjs", CLAUDE_TOKEN],
+    ["claude-token.sh", CLAUDE_TOKEN_SH],
     ["statusline.sh", CLAUDE_STATUSLINE],
     ["statusline.mjs", CLAUDE_STATUSLINE_JS],
   ]) {
@@ -963,6 +970,22 @@ function claudeHelpers() {
     } catch (err) {
       out.push({ dest, action: "failed", error: String(err) });
     }
+  }
+  // The interpreter both scripts fall back to. Written every run, because a machine can have its
+  // node upgraded (nvm, homebrew) and the old absolute path stops existing; the scripts fall back
+  // to PATH when this file is stale, so a stale path is a fallback, never a failure.
+  try {
+    const nodeNow = process.execPath;
+    const current = existsSync(NODE_PATH_FILE) ? readFileSync(NODE_PATH_FILE, "utf8").trim() : "";
+    if (current !== nodeNow) {
+      if (!dryRun) {
+        mkdirSync(FREEIN_HOME, { recursive: true });
+        writeFileSync(NODE_PATH_FILE, nodeNow + "\n");
+      }
+      out.push({ dest: NODE_PATH_FILE, action: dryRun ? "would write" : "written" });
+    }
+  } catch (err) {
+    out.push({ dest: NODE_PATH_FILE, action: "failed", error: String(err) });
   }
   return out;
 }
@@ -997,8 +1020,16 @@ function claudeSettings() {
     env,
     model: CLAUDE_MODEL_ID,
     // The credential is minted on demand by this helper, so no token is written into the file.
-    apiKeyHelper: "node " + CLAUDE_TOKEN,
-    statusLine: { type: "command", command: `bash "${CLAUDE_STATUSLINE}"`, padding: 0 },
+    // Both commands are scripts we ship, run by their own shebang, and each one finds node itself:
+    // no bare `node` and no bare `bash` in a command string, because a missing interpreter there is
+    // a 127 that looks like a freein failure. Windows keeps the old form: Claude Code runs these
+    // through Git Bash there, and a shebang script is not what it spawns.
+    apiKeyHelper: process.platform === "win32" ? "node " + CLAUDE_TOKEN : '"' + CLAUDE_TOKEN_SH + '"',
+    statusLine: {
+      type: "command",
+      command: process.platform === "win32" ? `bash "${CLAUDE_STATUSLINE}"` : '"' + CLAUDE_STATUSLINE + '"',
+      padding: 0,
+    },
   };
   writeJson(CLAUDE_SETTINGS, next, "Claude Code: settings", "env: base url " + host + ", model " + CLAUDE_MODEL_ID + ", context " + CONTEXT_TOKENS);
   return "one labelled line in the status line";
@@ -1011,7 +1042,7 @@ function claudeDesktop() {
   return [
     "Gateway: Anthropic-compatible",
     "base URL: " + BASE.replace(/\/v1$/, ""),
-    "credential: Helper script -> " + CLAUDE_TOKEN + " (or a static fi_s_ key)",
+    "credential: Helper script -> " + CLAUDE_TOKEN_SH + " (or a static fi_s_ key)",
     "auth scheme: Bearer",
     // The app rejects a bare gateway id in the Model list ("Doesn't look like an Anthropic model"),
     // so the Model ID is a real Anthropic id and freein-coder is only the display name.
@@ -2002,7 +2033,7 @@ function remove() {
         delete cfg.model;
         changed = true;
       }
-      if (String(cfg.apiKeyHelper || "").includes("claude-token.mjs")) {
+      if (/claude-token\.(mjs|sh)/.test(String(cfg.apiKeyHelper || ""))) {
         delete cfg.apiKeyHelper;
         changed = true;
       }
