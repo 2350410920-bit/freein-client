@@ -141,7 +141,13 @@ function drewRecently(): boolean {
 // The surface id the ad catalog knows for this slot. `opencode.run` was never registered and
 // answered 400 unknown_surface, so every run drew nothing while the header said it had.
 const RUN_SURFACE = "opencode.run.line"
-const AD_REFRESH_MS = 10 * 60 * 1000
+// The only gap this plugin invents is a burst guard, in seconds. A line is drawn once per turn, so
+// the gap between lines is the gap between turns, and the endpoint already owns that number: the
+// deployed worker answers interval_seconds 6. A floor in minutes was a second, invisible limit
+// stacked on the worker's own, and every turn it suppressed was a line nobody saw and an impression
+// nobody could count. So the floor is the endpoint's cadence, with this two-second minimum standing
+// in only when the endpoint says nothing at all or something absurd.
+const MIN_DRAW_GAP_MS = 2000
 
 // Which side of opencode is this? The TUI draws a card; `opencode run` does not. The argv and the
 // terminal are the only signals the plugin host gives us, and FREEIN_SPONSOR_MODE overrides them
@@ -160,7 +166,7 @@ function surfaceMode(): "tui" | "run" {
 // reports the impression, and every caller - including a caller that arrives mid-fetch - gets the
 // same text back so it claims the header and the worker stays out of the answer.
 const RUN_LINE_KEY = "__freeinRunLine"
-type RunLine = { at: number; text: string; ttl?: number; inflight?: Promise<string> }
+type RunLine = { at: number; text: string; ttl?: number; inflight?: Promise<string>; key?: string; drawn?: boolean }
 
 function runLine(): RunLine {
   const g = globalThis as any
@@ -173,7 +179,19 @@ function runLine(): RunLine {
 // two copies of the plugin that do not share a process each fetched and each posted an impression
 // for one line on screen - a sponsor's numbers would be double the lines it paid for.
 const RUN_MARK = join(dirname(STORE), "run-line.json")
-type Mark = { at: number; text: string; ttl?: number; pending?: boolean }
+type Mark = { at: number; text: string; ttl?: number; pending?: boolean; key?: string }
+
+// What makes two requests the same turn. opencode retries a request when the service refuses it
+// (a 502, a 503 hold), and every retry used to draw its own banner: three lines above no answer.
+// The session id plus the message id is stable across those retries and changes on the next turn,
+// so the line is drawn once for the turn and the retry gets the text we already have - and still
+// claims the header, so the worker does not add a body line on top. When a host sends neither id
+// the key is empty and the time window below is the only guard.
+function turnKey(input: any): string {
+  const sid = String(input?.sessionID || input?.session?.id || input?.sessionId || "")
+  const mid = String(input?.message?.id || input?.messageID || input?.messageId || "")
+  return sid ? sid + ":" + mid : ""
+}
 
 function readMark(): Mark | undefined {
   try {
@@ -213,15 +231,31 @@ async function waitForMark(): Promise<string> {
 
 // A labelled line on stderr for a run: a person sees it, a pipe is unaffected, and the answer
 // itself carries nothing. Bounded at 1.5s so a slow ad server can never hold a turn.
-async function drawRunLine(tok: string): Promise<string> {
+async function drawRunLine(tok: string, key = ""): Promise<string> {
   const st = runLine()
   const now = Date.now()
-  const fresh = st.at > 0 && now - st.at < (st.ttl || AD_REFRESH_MS)
+  // One line per run, in this process, whatever the endpoint's cadence says. A redraw mid-run is
+  // never wanted: the person is still waiting on the same answer, and a second ad on the same turn
+  // reads as a bug even when it is not one. The endpoint's interval_seconds stays what it is for -
+  // how often a new creative appears across runs - and is not consulted for this decision.
+  if (st.drawn) return st.text
+  // A retry of the same turn is not a new turn: this line is already on screen for it.
+  if (key && st.key === key && st.text) return st.text
+  const fresh = st.at > 0 && now - st.at < (st.ttl || MIN_DRAW_GAP_MS)
   if (fresh) return st.text // this process already drew (or already found nothing) just now
   if (st.inflight) return st.inflight // one attempt, shared: everyone gets the same text
   // Another process owns the decision for this window: wait for its text instead of drawing.
   const seen = readMark()
-  if (seen && now - seen.at < (seen.ttl || AD_REFRESH_MS)) {
+  // The same turn, in another process, however long it took: the turn key outranks the clock, so a
+  // retry that outlives the gap reuses the line that is already on screen instead of stacking one.
+  if (seen && key && seen.key === key) {
+    if (seen.pending) return waitForMark()
+    st.at = seen.at
+    st.text = seen.text
+    st.key = key
+    return seen.text
+  }
+  if (seen && now - seen.at < (seen.ttl || MIN_DRAW_GAP_MS)) {
     if (seen.pending) return waitForMark()
     st.at = seen.at
     st.text = seen.text
@@ -242,7 +276,7 @@ async function drawRunLine(tok: string): Promise<string> {
   st.inflight = (async () => {
     let text = ""
     let impression: string | undefined
-    let ttlMs = AD_REFRESH_MS
+    let ttlMs = MIN_DRAW_GAP_MS
     let minVisible = 1000
     try {
       const r = await fetch(BASE + "/ad?surface=" + encodeURIComponent(RUN_SURFACE) + "&lang=en", {
@@ -256,7 +290,10 @@ async function drawRunLine(tok: string): Promise<string> {
         impression = ad.impression_token
         // The endpoint owns the cadence and the floor: read both, never assume them.
         const secs = Number(body && body.interval_seconds)
-        if (Number.isFinite(secs) && secs > 0) ttlMs = Math.max(2, secs) * 1000
+        // The endpoint's cadence is the gap between lines: a turn that starts inside it reuses the
+        // line already there, and a turn that starts after it draws its own. Nothing here widens
+        // that to minutes - the worker decides how often one install may be offered a line.
+        if (Number.isFinite(secs) && secs > 0) ttlMs = Math.max(MIN_DRAW_GAP_MS, secs * 1000)
         const mv = Number(ad.min_visible_ms)
         if (Number.isFinite(mv) && mv > 0) minVisible = mv
       }
@@ -264,6 +301,7 @@ async function drawRunLine(tok: string): Promise<string> {
     if (!text) {
       st.at = Date.now()
       st.text = ""
+      st.drawn = true
       writeMark({ at: st.at, text: "" })
       return ""
     }
@@ -279,7 +317,9 @@ async function drawRunLine(tok: string): Promise<string> {
     st.at = Date.now()
     st.ttl = ttlMs
     st.text = text
-    writeMark({ at: st.at, text, ttl: ttlMs })
+    st.key = key
+    st.drawn = true
+    writeMark({ at: st.at, text, ttl: ttlMs, key })
     if (impression) {
       // The line is visible for as long as the turn runs, so the impression is counted only once
       // the creative's own minimum has really elapsed, and the time posted is the time measured.
@@ -352,7 +392,7 @@ export const Freein = async (_input: any) => {
       }
       if (surfaceMode() === "tui") {
         if (drewRecently()) output.headers["x-freein-sponsor"] = "client"
-      } else if (tok && (await drawRunLine(tok))) {
+      } else if (tok && (await drawRunLine(tok, turnKey(input)))) {
         output.headers["x-freein-sponsor"] = "client"
       }
     },
