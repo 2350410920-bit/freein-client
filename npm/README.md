@@ -25,6 +25,16 @@ host, not the way in.
                      # including ~/.codex (config restored from its backup, models.json and
                      # .env removed)
 
+## The base URL
+
+Every surface in this package points at one address: `https://freein-ai.pages.dev/v1`. It is the
+page's host, which proxies `/v1` to the worker, so it is the address a client should be given and
+the address the docs and the front page name.
+
+`FREEIN_BASE_URL` overrides it for any surface. That is the emergency lever: if the front door
+answers wrongly, `FREEIN_BASE_URL=https://freein-api.zhypixa1.workers.dev/v1` points one install
+straight at the worker, which serves the same API without the proxy in front of it.
+
 ## Provider and surface are separate
 
 - **Provider** - the models work. This is wired first and always: opencode gets a custom

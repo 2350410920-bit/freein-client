@@ -294,8 +294,26 @@ function hardenIfSecret(path) {
 
 function writeJson(path, value, label, note) {
   const before = existsSync(path) ? readFileSync(path, "utf8") : null;
+  // A file that exists and does not parse is the user's, and setup does not get to replace it: a
+  // trailing comma cost someone their theme and their own provider, silently. Absent is different:
+  // that is setup doing its job.
+  if (before !== null && before.trim()) {
+    try {
+      JSON.parse(before);
+    } catch {
+      const backup = path + STAMP;
+      say(label, path, "failed", "not valid JSON, so it was left untouched - nothing was changed" + (existsSync(backup) ? " (earlier copy: " + shortPath(backup) + ")" : ""), "write");
+      SETUP_FAILED = true;
+      return false;
+    }
+  }
   const next = JSON.stringify(value, null, 2) + "\n";
-  if (before === next) return false;
+  // Nothing to change: say so instead of staying silent. A second setup run should be able to
+  // report "already wired" for every surface it finds, not just for the ones it rewrites.
+  if (before === next) {
+    say(label, path, "already wired");
+    return false;
+  }
   if (dryRun) {
     say(label, path, "would write", note || diffText(before || "", next));
     return true;
@@ -519,6 +537,9 @@ function installId() {
   const bytes = new Uint8Array(16);
   for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
   const v = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  // A dry run says nothing is written, so it does not get to leave an install id behind: that is a
+  // credential row on the other end and a file in the home of someone who only asked to look.
+  if (dryRun) return v;
   try {
     mkdirSync(dirname(INSTALL_FILE), { recursive: true });
     writeFileSync(INSTALL_FILE, v + "\n", { mode: 0o600 });
@@ -635,10 +656,12 @@ async function sessionToken() {
   const body = await r.json();
   if (!body.token) throw new Error("no token in the session response");
   const ttl = Number(body.expires_in) || TTL_SECONDS;
-  try {
-    mkdirSync(dirname(SESSION_FILE), { recursive: true });
-    writeFileSync(SESSION_FILE, JSON.stringify({ token: body.token, expires_at: Date.now() + ttl * 1000, minted_at: Date.now() }, null, 2) + "\n", { mode: 0o600 });
-  } catch {}
+  if (!dryRun) {
+    try {
+      mkdirSync(dirname(SESSION_FILE), { recursive: true });
+      writeFileSync(SESSION_FILE, JSON.stringify({ token: body.token, expires_at: Date.now() + ttl * 1000, minted_at: Date.now() }, null, 2) + "\n", { mode: 0o600 });
+    } catch {}
+  }
   return body.token;
 }
 
@@ -756,6 +779,11 @@ function installPluginFiles() {
   const out = {};
   for (const [name, target] of [["server.ts", "server"], ["tui.tsx", "tui"]]) {
     const dest = join(dir, name);
+    // A dry run reports where the files would go and copies nothing.
+    if (dryRun) {
+      out[target] = dest;
+      continue;
+    }
     try {
       mkdirSync(dir, { recursive: true });
       writeFileSync(dest, readFileSync(join(PKG, "opencode", name)));
@@ -1011,8 +1039,13 @@ function withoutSponsorHeader(current) {
   return kept;
 }
 
-function claudeSettings() {
-  for (const h of claudeHelpers()) say("Claude Code: helper", shortPath(h.dest), h.action, h.error, h.action === "failed" ? "write" : undefined);
+function claudeSettings(withSurface = true) {
+  // --provider-only writes the route and nothing to draw with: the status line, its script and the
+  // helper files are the surface, and a run that was told to skip the surface must not install
+  // them - it used to install none of the file at all while the row still said wired.
+  if (withSurface) {
+    for (const h of claudeHelpers()) say("Claude Code: helper", shortPath(h.dest), h.action, h.error, h.action === "failed" ? "write" : undefined);
+  }
   const host = BASE.replace(/\/v1$/, "");
   const cfg = readJson(CLAUDE_SETTINGS) || {};
   const env = {
@@ -1053,17 +1086,21 @@ function claudeSettings() {
     // a 127 that looks like a freein failure. Windows keeps the old form: Claude Code runs these
     // through Git Bash there, and a shebang script is not what it spawns.
     apiKeyHelper: process.platform === "win32" ? "node " + CLAUDE_TOKEN : '"' + CLAUDE_TOKEN_SH + '"',
-    statusLine: {
-      type: "command",
-      command: process.platform === "win32" ? `bash "${CLAUDE_STATUSLINE}"` : '"' + CLAUDE_STATUSLINE + '"',
-      padding: 0,
-    },
+    ...(withSurface
+      ? {
+          statusLine: {
+            type: "command",
+            command: process.platform === "win32" ? `bash "${CLAUDE_STATUSLINE}"` : '"' + CLAUDE_STATUSLINE + '"',
+            padding: 0,
+          },
+        }
+      : {}),
   };
   writeJson(CLAUDE_SETTINGS, next, "Claude Code: settings", "env: base url " + host + ", model " + CLAUDE_MODEL_ID + ", context " + CONTEXT_TOKENS);
   // Fetch the first creative now rather than on the first turn: the status line draws from a cached
   // ad, and without this the first turn after install shows nothing at all. Bounded, silent, and
   // it never fails setup - a status line with no ad yet is not an error.
-  if (!dryRun) {
+  if (withSurface && !dryRun) {
     try {
       spawnSync(process.execPath, [CLAUDE_STATUSLINE_JS, "--refresh"], {
         timeout: 6000,
@@ -1072,7 +1109,7 @@ function claudeSettings() {
       });
     } catch {}
   }
-  return "one labelled line in the status line";
+  return withSurface ? "one labelled line in the status line" : "no sponsor surface (run freein setup to add it)";
 }
 
 // Claude Desktop keeps its own per-user encrypted credential store, so setup does not write its
@@ -1111,33 +1148,116 @@ async function dshTarballUrl() {
   return p && typeof p.url === "string" ? p.url : "";
 }
 
-async function dshProvider() {
-  if (!have("dsh")) return false;
-  const bundle = join(PKG, "dsh");
-  if (dryRun) {
-    say("dsh: banner bundle", "dsh profile web", "would run", "dsh plugin --profile web add " + bundle);
+// Every dsh profile that can load the bundle, not just the one the desktop app opens. dsh runs
+// `dsh headless` and `dsh tui` out of their own profiles, and a profile we never touched falls
+// through to DeepSeek's own route and refuses to start with MISSING_CREDENTIAL: llm-deepseek - the
+// scriptable surface broke while `web` looked fine. `desktop` is excluded on purpose: the Electron
+// app owns it and rewrites it, so setup must not write there.
+// Only the profiles dsh 0.4.0-rc.1 ships a template for. There is no `tui` template in this
+// release: `dsh plugin --profile tui add` creates a bare profile with no UI bundle in it, which is
+// why `dsh tui` drew a blank screen instead of either working or saying why. A shipped profile is
+// initialized from its template by dsh itself (`dsh --profile <name> --help`), and our bundle goes
+// in afterwards, so the profile keeps the bundles its mode needs.
+const DSH_PROFILES = ["web", "headless"];
+
+// dsh resolves a provider's apiKeyEnv at startup from its credential store, the launch
+// environment or its dotenv files - and a plugin's own process.env write is not one of those. The
+// bundle keeps $DSH_HOME/.env fresh for long sessions, but on a cold start the first `dsh
+// headless` reads that file before the plugin has run, so setup writes the first token itself.
+function writeDshEnvToken(token) {
+  if (!token) return false;
+  const home = process.env.DSH_HOME || join(HOME, ".dsh");
+  const file = join(home, ".env");
+  try {
+    let text = "";
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {}
+    const kept = text
+      .split(/\r?\n/)
+      .filter((l) => l.trim() && !/^\s*(export\s+)?FREEIN_TOKEN\s*=/.test(l));
+    kept.push("FREEIN_TOKEN=" + token);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, kept.join("\n") + "\n", { mode: 0o600 });
     return true;
+  } catch {
+    return false;
   }
-  const profile = join(process.env.DSH_HOME || join(HOME, ".dsh"), "profiles", "web");
-  const shown = "dsh profile web";
+}
+// The bundle we ship, and the version of it: a profile that holds an older tarball is not wired,
+// it is running older code. That is how the fix that made `dsh headless` start sat in npm/dsh and
+// never reached a single install - the profiles pointed at freein-dsh-0.3.1.tgz and setup counted
+// them as done.
+function ourDshVersion() {
+  try {
+    return String(JSON.parse(readFileSync(join(PKG, "dsh", "package.json"), "utf8")).version || "");
+  } catch {
+    return "";
+  }
+}
+function dshProfileWired(profile) {
   try {
     const pkg = JSON.parse(readFileSync(join(profile, "package.json"), "utf8"));
     const deps = pkg.dependencies || {};
     const bundles = (pkg.dsh && pkg.dsh.profile && pkg.dsh.profile.bundles) || [];
-    if (String(deps["freein-dsh"] || "").includes(bundle) && bundles.some((b) => String(b).includes("freein"))) {
-      say("dsh: banner bundle", shown, "already wired");
-      return true;
+    if (!bundles.some((b) => String(b).includes("freein"))) return false;
+    const spec = String(deps["freein-dsh"] || "");
+    // No dependency row at all: the bundle is listed and dsh loads it from its own store.
+    if (!spec) return true;
+    const ours = ourDshVersion();
+    if (ours && spec.includes("freein-dsh-" + ours + ".tgz")) return true;
+    // The bundled copy that ships inside this package, used when the hosted tarball is unreachable.
+    // The bundled copy inside this package, whether dsh recorded it as a bare path or a file: URL.
+    if (spec.includes(join(PKG, "dsh"))) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function dshProvider() {
+  if (!have("dsh")) return false;
+  const bundle = join(PKG, "dsh");
+  const home = process.env.DSH_HOME || join(HOME, ".dsh");
+  // Profiles dsh already created, plus the three that can load a bundle whether or not this
+  // machine has opened them yet. `desktop` is the app's.
+  const known = new Set(DSH_PROFILES);
+  try {
+    for (const entry of readdirSync(join(home, "profiles"))) {
+      if (entry !== "desktop") known.add(entry);
     }
   } catch {}
+  const names = [...known];
+  if (dryRun) {
+    for (const name of names) say("dsh: banner bundle", "dsh profile " + name, "would run", "dsh plugin --profile " + name + " add " + bundle);
+    return true;
+  }
   // The hosted tarball first: `dsh plugin add freein-dsh` asks the registry, and pnpm 12 refuses
   // anything published in the last 24 hours and silently installs an older build instead. A URL
   // skips version resolution entirely. The local bundle stays as the offline fallback.
   const target = (await dshTarballUrl()) || bundle;
-  const r = spawnSync("dsh", ["plugin", "--profile", "web", "add", target], { encoding: "utf8" });
-  const ok = r.status === 0;
-  const tail = (r.stderr || r.stdout || "").trim().split("\n").slice(-4).join("\n");
-  say("dsh: banner bundle", ok ? shown : profile, ok ? "wired" : "failed", ok ? (/^https?:/.test(target) ? "from " + target : "from the bundled copy") : tail, ok ? undefined : "network");
-  return ok;
+  let all = true;
+  for (const name of names) {
+    const profile = join(home, "profiles", name);
+    const shown = "dsh profile " + name;
+    // A profile dsh has never opened has no template yet: initialize it the way dsh does, so the
+    // mode's own bundles are there before ours.
+    if (!existsSync(profile) && DSH_PROFILES.includes(name)) {
+      spawnSync("dsh", ["--profile", name, "--help"], { encoding: "utf8", timeout: 20000 });
+    }
+    if (dshProfileWired(profile)) {
+      say("dsh: banner bundle", shown, "already wired");
+      continue;
+    }
+    const r = spawnSync("dsh", ["plugin", "--profile", name, "add", target], { encoding: "utf8" });
+    const ok = r.status === 0;
+    const tail = (r.stderr || r.stdout || "").trim().split("\n").slice(-4).join("\n");
+    say("dsh: banner bundle", ok ? shown : profile, ok ? "wired" : "failed", ok ? (/^https?:/.test(target) ? "from " + target : "from the bundled copy") : tail, ok ? undefined : "network");
+    if (!ok) all = false;
+  }
+  const keyed = writeDshEnvToken(TOKEN);
+  say("dsh: credential", "~/.dsh/.env", keyed ? "written" : "failed", keyed ? "FREEIN_TOKEN for every profile, mode 600" : "no token minted yet", keyed ? undefined : "write");
+  return all;
 }
 
 // dsh keeps its plugins in the profile's package.json, so that file is the honest answer to
@@ -1158,8 +1278,20 @@ function dshStatus() {
       } catch {}
     }
   } catch {}
-  if (found.length) {
+  // A profile that names the bundle is not the same as a dsh that can load it: the credential dsh
+  // reads at startup lives in ~/.dsh/.env, and the bundle has to be installed under the profile.
+  // Claiming "wired" without either is how status said wired on a machine dsh could not start on.
+  let keyed = false;
+  try {
+    keyed = /^\s*FREEIN_TOKEN=\S+/m.test(readFileSync(join(home, ".env"), "utf8"));
+  } catch {}
+  const installed = found.filter((entry) => existsSync(join(profiles, entry, "node_modules", "freein-dsh")));
+  if (found.length && keyed && installed.length === found.length) {
     return { provider: "wired", surface: "banner above the composer" };
+  }
+  if (found.length) {
+    const why = !keyed ? "no credential in ~/.dsh/.env" : "the bundle is not installed in " + (found.find((e) => !installed.includes(e)) || found[0]);
+    return { provider: "not wired", providerHow: why, surface: "not wired: " + why + "; run freein setup" };
   }
   return { provider: "not wired", surface: "not wired: install dsh first (npm i -g @deepseek-ai/dsh@0.3.0-rc.4), then freein setup" };
 }
@@ -1187,7 +1319,7 @@ function codexVersion() {
 // one the ChatGPT desktop app bundles. Same binary, same config home - only the path differs.
 function codexBinary() {
   if (have("codex")) return "codex";
-  return existsSync(CHATGPT_CODEX) ? CHATGPT_CODEX : null;
+  return chatgptCodex();
 }
 
 function cmpVersion(a, b) {
@@ -1212,7 +1344,7 @@ const CODEX_DOTENV = join(HOME, ".codex", ".env");
 // catalog, so both are candidates.
 function codexBinaries() {
   const which = spawnSync("sh", ["-c", "command -v codex"], { encoding: "utf8" }).stdout.trim();
-  if (!which) return existsSync(CHATGPT_CODEX) ? [CHATGPT_CODEX] : [];
+  if (!which) return chatgptCodex() ? [chatgptCodex()] : [];
   let real = which;
   try {
     real = realpathSync(which);
@@ -1350,6 +1482,10 @@ function codexModelEntry(catalog, id) {
   return entry;
 }
 
+// What the last merge actually wrote, so the line setup prints cannot drift from the file: the
+// transcript said "xhigh effort" for a while after the default became medium.
+let codexEffortUsed = "medium";
+
 // Merge, never replace: the keys setup owns are rewritten in place, every other line of the
 // user's config survives untouched.
 function mergeCodexConfig(current) {
@@ -1401,7 +1537,7 @@ function mergeCodexConfig(current) {
     // and a half times the wall clock in the worst run. Ash asked for medium as the default and
     // for more to be an opt-in; a user who wants xhigh sets it in their own config and this line
     // does not touch it again (see the preserved-key handling above).
-    'model_reasoning_effort = "' + (ownEffort || "medium") + '"',
+    'model_reasoning_effort = "' + (codexEffortUsed = ownEffort || "medium") + '"',
     `model_auto_compact_token_limit = ${CODEX_COMPACT_AT}`,
   ].join("\n");
   const block = [
@@ -1456,7 +1592,10 @@ function stripCodexConfig(current) {
 
 function codexProvider(t) {
   const version = codexVersion();
-  if (!version) return "manual";
+  // No binary to ask, but the ChatGPT app is here: the config is the part that matters and writing
+  // it needs no binary at all. The clone of the model catalog is what the binary is for, and that
+  // one part is skipped - better a wired config with the shipped ids than "manual" and nothing.
+  if (!version && !chatgptDesktopPresent()) return "manual";
   const shown = "~/.codex/config.toml";
   try {
     const current = existsSync(CODEX_CONFIG) ? readFileSync(CODEX_CONFIG, "utf8") : "";
@@ -1471,7 +1610,7 @@ function codexProvider(t) {
       // would capture a freein-written config and restore our own block on remove.
       if (current && !existsSync(CODEX_CONFIG + STAMP)) copyFileSync(CODEX_CONFIG, CODEX_CONFIG + STAMP);
       writeFileSync(CODEX_CONFIG, next);
-      say("Codex: config", shown, current ? "updated" : "created", "responses wire, 380000 context, xhigh effort, compact at 340000");
+      say("Codex: config", shown, current ? "updated" : "created", "responses wire, 380000 context, " + codexEffortUsed + " effort, compact at 340000");
     }
   } catch (err) {
     say("Codex: config", shown, "failed", String(err), "write");
@@ -1493,7 +1632,14 @@ function codexProvider(t) {
         mkdirSync(dirname(CODEX_MODELS_JSON), { recursive: true });
         writeFileSync(CODEX_MODELS_JSON, next);
       }
-      say("Codex: model catalog", "~/.codex/models.json", dryRun ? "would write" : "written", "cloned from the installed codex binary: " + models.join(", "));
+      // Same catalog as last run: say so, rather than rewriting the file on every setup. A
+      // second run should be able to say "already wired" for every surface it finds.
+      const had = existsSync(CODEX_MODELS_JSON) ? readFileSync(CODEX_MODELS_JSON, "utf8") : "";
+      if (!dryRun && had === next) {
+        say("Codex: model catalog", "~/.codex/models.json", "already wired");
+      } else {
+        say("Codex: model catalog", "~/.codex/models.json", dryRun ? "would write" : "written", "cloned from the installed codex binary: " + models.join(", "));
+      }
     } catch (err) {
       say("Codex: model catalog", "~/.codex/models.json", "failed", String(err), "write");
     }
@@ -1587,7 +1733,22 @@ function claudeDesktopPresent() {
 // under /usr/lib/chatgpt (with resources/codex inside it), and a chatgpt.desktop entry; the app is
 // Electron with productName "Codex", so its user data directory is ~/.config/Codex, and a Flatpak
 // keeps that inside its sandbox. Checked against the package itself (chatgpt 26.1218.51550).
-const CHATGPT_CODEX = "/usr/lib/chatgpt/resources/codex";
+// The app's bundled codex, wherever a package manager put it: the .deb installs under
+// /usr/lib/chatgpt, an Arch package or a per-user install can land under /opt or in the home
+// directory. The first one that exists is the binary setup asks for a version and a catalog.
+function chatgptCodex() {
+  for (const cand of [
+    "/usr/lib/chatgpt/resources/codex",
+    "/opt/ChatGPT/resources/codex",
+    "/opt/chatgpt/resources/codex",
+    join(HOME, ".local", "share", "chatgpt", "resources", "codex"),
+    join(HOME, ".local", "opt", "chatgpt", "resources", "codex"),
+    join(HOME, "Applications", "ChatGPT.app", "Contents", "Resources", "codex"),
+  ]) {
+    if (existsSync(cand)) return cand;
+  }
+  return null;
+}
 function chatgptDesktopPresent() {
   if (
     existsSync("/usr/bin/chatgpt") ||
@@ -1649,6 +1810,8 @@ function detect() {
 // this, a path from an older install survives and opencode sees the same plugin twice, which
 // fails the whole plugin load rather than just ours.
 let TUI_ENTRY_BEFORE = null;
+// Set when a surface could not be written: the run still finishes, and the exit code says so.
+let SETUP_FAILED = false;
 
 function resetRegistrations() {
   if (dryRun) return;
@@ -1720,23 +1883,26 @@ async function setup() {
       entry.provider = "not wired";
       entry.providerHow = "could not write " + shortPath(failed[0].path) + ": " + (failed[0].diff || "see freein setup --verbose");
       entry.surface = "not wired";
+      SETUP_FAILED = true;
     };
+    try {
     if (name === "opencode CLI") {
       opencodeProvider("opencode CLI: provider");
       entry.provider = true;
-      if (!providerOnly) {
+      if (providerOnly) entry.surface = "no sponsor surface (run freein setup to add it)";
+      else {
         entry.surface = opencodeCliSurface();
         if (/not registered/.test(String(entry.surface))) entry.short = "banner only: TUI card not registered (rerun setup, --verbose for the reason)";
       }
     } else if (name === "OpenCode Desktop") {
       opencodeProvider("OpenCode Desktop: provider");
       entry.provider = true;
-      if (!providerOnly) entry.surface = opencodeDesktopSurface();
+      entry.surface = providerOnly ? "no sponsor surface (run freein setup to add it)" : opencodeDesktopSurface();
     } else if (name === "Claude Code") {
       // One user-level file, and the credential is minted on demand by apiKeyHelper, so nothing
       // has to be exported before launching claude.
       entry.provider = "wired";
-      if (!providerOnly) entry.surface = claudeSettings();
+      entry.surface = claudeSettings(!providerOnly);
       // The status line is a shell script that uses python3 for JSON and curl for the ad; a
       // machine with node and nothing else gets a line that silently never draws. Say it once.
 
@@ -1777,6 +1943,19 @@ async function setup() {
       entry.surface = "the answer line: one labelled line at the top of the reply";
       if (entry.provider === "wired") entry.providerHow = "key in ~/.codex/.env, written by setup";
     }
+    } catch (err) {
+      // A write that throws - a read-only ~/.claude, a config owned by another user - must not take
+      // the whole run down with a raw Node error: this harness says what happened, the rest are
+      // still wired, and the exit code says the run was not clean.
+      const msg = err && err.message ? err.message : String(err);
+      entry.provider = "not wired";
+      // EACCES is the common one (a read-only ~/.claude, a config owned by root): say what to do
+      // instead of leaving Node's message as the whole story.
+      entry.providerHow = "could not write its config: " + msg +
+        (/EACCES|EPERM/.test(msg) ? " - make that directory writable (chmod u+w) and run freein setup again" : "");
+      entry.surface = "not wired";
+      SETUP_FAILED = true;
+    }
     settle();
     result[name] = entry;
   }
@@ -1804,7 +1983,7 @@ function wiredWithoutBinary() {
   } catch {}
   try {
     const cc = readJson(CLAUDE_SETTINGS) || {};
-    if (!have("claude") && String((cc.env || {}).ANTHROPIC_BASE_URL || "").includes("freein")) {
+    if (!have("claude") && String((cc.env || {}).ANTHROPIC_BASE_URL || "").replace(/\/$/, "") === BASE.replace(/\/v1$/, "")) {
       out["Claude Code"] = "~/.claude/settings.json, no claude on PATH";
     }
   } catch {}
@@ -1819,6 +1998,20 @@ function wiredWithoutBinary() {
     }
   } catch {}
   return out;
+}
+
+// A file that exists and will not parse is a specific, fixable thing. Status can see it, so it
+// says it, instead of sending the person at "run freein setup again" - which fails identically.
+function brokenJson(path) {
+  try {
+    if (!existsSync(path)) return false;
+    const text = readFileSync(path, "utf8");
+    if (!text.trim()) return false;
+    JSON.parse(text);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function status() {
@@ -1839,8 +2032,10 @@ function status() {
         const cliCfg = readJson(CLI_JSON) || {};
         const pkg = (Array.isArray(cliCfg.plugins) ? cliCfg.plugins : []).filter((x) => String(x).includes("freein"));
         const banner = has(cfg.plugin);
+        // The provider can be wired with no surface registered - that is exactly the state
+        // --sponsor-only leaves, and it is not the same as "not wired".
         const surface = !banner && !pkg.length
-          ? "not wired"
+          ? "no sponsor surface (run freein setup to add it)"
           : !pkg.length
             ? "banner only: no TUI card (run freein setup)"
             : banner
@@ -1858,8 +2053,9 @@ function status() {
       const tuiOk = Boolean(tuiEntry) && existsSync(String(tuiEntry));
       // The banner and the TUI card are separate registrations in separate files, so the row
       // says which one is missing instead of one "wired" covering both.
+      // The route can be wired with no surface registered - what --sponsor-only leaves behind.
       const surface = !banner && !tuiEntry
-        ? "not wired"
+        ? "no sponsor surface (run freein setup to add it)"
         : !tuiEntry
           ? "banner only: no TUI card (run freein setup)"
           : !tuiOk
@@ -1875,15 +2071,27 @@ function status() {
     } else if (name === "OpenCode Desktop") {
       out[name] = {
         provider: Boolean(cfg.provider?.freein),
-        surface: has(cfg.plugins) ? "banner, side-panel Sponsor card, bottom strip" : "not wired",
+        surface: has(cfg.plugins) ? "banner, side-panel Sponsor card, bottom strip" : "no sponsor surface (run freein setup to add it)",
       };
     } else if (name === "Claude Code") {
       const env = claudeCfg.env || {};
-      const routed = String(env.ANTHROPIC_BASE_URL || "").includes("freein");
+      if (brokenJson(CLAUDE_SETTINGS)) {
+        out[name] = {
+          provider: "not wired",
+          providerHow: "its config does not parse - fix " + shortPath(CLAUDE_SETTINGS) + " and run freein setup again",
+          surface: "not wired",
+          short: "config does not parse",
+        };
+        continue;
+      }
+      // The host this CLI actually uses, not a substring of our own name: a mirror, or any host
+      // that is not spelled "freein", made status call a config it had just read back "not wired".
+      const ourHost = BASE.replace(/\/v1$/, "").replace(/\/$/, "");
+      const routed = String(env.ANTHROPIC_BASE_URL || "").replace(/\/$/, "") === ourHost;
       const statusLine = String(claudeCfg.statusLine?.command || "").includes("freein");
       const helper = String(claudeCfg.apiKeyHelper || "").includes("claude-token");
       const surface = !statusLine
-        ? "no status line (run freein setup)"
+        ? "no sponsor surface (run freein setup to add it)"
         : routed
           ? "one labelled line in the status line"
           : "status line only: model route not wired (run freein setup)";
@@ -1921,6 +2129,14 @@ function status() {
       out[name].providerHow = "~/.codex/config.toml, read by the app's bundled codex";
     }
   }
+  // OpenCrater is a second sponsor network setup can wire. Nothing in status said whether it is
+  // on, so "did I leave that installed?" had no answer anywhere in the tool.
+  try {
+    const cc = readJson(CLAUDE_SETTINGS) || {};
+    if (/opencrater/i.test(JSON.stringify(cc.hooks || {}))) {
+      out.opencrater = { provider: "wired", surface: "a second labelled card in Claude Code and Codex", short: "second card" };
+    }
+  } catch {}
   // Say how a config-only harness was found, so the row does not read as a binary that vanished.
   for (const [name, why] of Object.entries(configOnly)) {
     if (!out[name]) continue;
@@ -2068,24 +2284,65 @@ function remove() {
   };
 
   // dsh keeps its plugins in its own profile, so taking it back out means asking dsh.
+  // Every profile setup touched, not just web: leaving headless and tui wired is how `freein
+  // remove` left a machine where status said wired and dsh loaded a bundle that was not installed.
   const removeDsh = () => {
-    if (!have("dsh")) return;
-    const profile = join(process.env.DSH_HOME || join(HOME, ".dsh"), "profiles", "web");
-    let wired = false;
+    const home = process.env.DSH_HOME || join(HOME, ".dsh");
+    const profiles = join(home, "profiles");
+    let names = [];
     try {
-      const pkg = JSON.parse(readFileSync(join(profile, "package.json"), "utf8"));
-      const bundles = (pkg.dsh && pkg.dsh.profile && pkg.dsh.profile.bundles) || [];
-      wired = bundles.some((b) => String(b).includes("freein")) || Object.keys(pkg.dependencies || {}).some((d) => d.includes("freein"));
+      names = readdirSync(profiles).filter((n) => n !== "desktop");
     } catch {
       return;
     }
-    if (!wired) return;
-    if (dryRun) {
-      say("dsh: banner bundle", profile, "would remove", "dsh plugin --profile web remove freein-dsh");
-      return;
+    for (const name of names) {
+      const profile = join(profiles, name);
+      let wired = false;
+      try {
+        const pkg = JSON.parse(readFileSync(join(profile, "package.json"), "utf8"));
+        const bundles = (pkg.dsh && pkg.dsh.profile && pkg.dsh.profile.bundles) || [];
+        wired = bundles.some((b) => String(b).includes("freein")) || Object.keys(pkg.dependencies || {}).some((d) => d.includes("freein"));
+      } catch {
+        continue;
+      }
+      if (!wired) continue;
+      if (dryRun) {
+        say("dsh: banner bundle", profile, "would remove", "dsh plugin --profile " + name + " remove freein-dsh");
+        continue;
+      }
+      // dsh may be gone, or its own remove may leave the entry behind: the profile is a file we
+      // can clean, and a machine where remove said "removed" must not still point at us.
+      const r = have("dsh") ? spawnSync("dsh", ["plugin", "--profile", name, "remove", "freein-dsh"], { encoding: "utf8" }) : { status: 0 };
+      let stillWired = false;
+      try {
+        const pkg = JSON.parse(readFileSync(join(profile, "package.json"), "utf8"));
+        const bundles = (pkg.dsh && pkg.dsh.profile && pkg.dsh.profile.bundles) || [];
+        stillWired = bundles.some((b) => String(b).includes("freein")) || Object.keys(pkg.dependencies || {}).some((d) => d.includes("freein"));
+        if (stillWired) {
+          const deps = pkg.dependencies || {};
+          for (const d of Object.keys(deps)) if (d.includes("freein")) delete deps[d];
+          if (!Object.keys(deps).length) delete pkg.dependencies;
+          if (pkg.dsh && pkg.dsh.profile) {
+            pkg.dsh.profile.bundles = (pkg.dsh.profile.bundles || []).filter((b) => !String(b).includes("freein"));
+          }
+          writeFileSync(join(profile, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+          stillWired = false;
+        }
+      } catch {}
+      const ok = r.status === 0 && !stillWired;
+      say("dsh: banner bundle", profile, ok ? "removed" : "failed", ok ? undefined : (r.stderr || r.stdout || "").trim().split("\n").slice(-3).join("\n"), ok ? undefined : "network");
     }
-    const r = spawnSync("dsh", ["plugin", "--profile", "web", "remove", "freein-dsh"], { encoding: "utf8" });
-    say("dsh: banner bundle", profile, r.status === 0 ? "removed" : "failed", r.status === 0 ? undefined : (r.stderr || r.stdout || "").trim().split("\n").slice(-3).join("\n"), r.status === 0 ? undefined : "network");
+    // The token setup wrote for every profile: a machine with no bundle left should not keep a
+    // credential that says otherwise.
+    const envFile = join(home, ".env");
+    try {
+      if (existsSync(envFile)) {
+        const kept = readFileSync(envFile, "utf8").split(/\r?\n/).filter((l) => l.trim() && !/^\s*(export\s+)?FREEIN_TOKEN\s*=/.test(l));
+        if (kept.length) writeFileSync(envFile, kept.join("\n") + "\n", { mode: 0o600 });
+        else rmSync(envFile, { force: true });
+        say("dsh: credential", "~/.dsh/.env", "removed");
+      }
+    } catch {}
   };
   // setup copies the two plugin files into opencode's own config directory, which is the one
   // place opencode can load them from after a reinstall. They are ours, so they go; a file
@@ -2119,7 +2376,7 @@ function remove() {
     say("opencode: config directory", OPENCODE_DIR, "removed");
   };
 
-  const strip = (path, keys, label) => {
+  const strip = (path, keys, label, onlyKeys = false) => {
     const cfg = readJson(path);
     if (!cfg) return;
     let changed = false;
@@ -2132,6 +2389,17 @@ function remove() {
         }
       }
     }
+    // --sponsor-only takes the registration out and stops there: the provider table, the model
+    // and the credential are the route, and removing them is a full remove.
+    if (onlyKeys) {
+      // A dry run of the surface-only remove says what it would take out, not "would write": the
+      // verb is the whole message when nothing else changes.
+      if (changed) {
+        if (dryRun) say(label, path, "would remove the sponsor surface");
+        else writeJson(path, cfg, label);
+      }
+      return;
+    }
     if (cfg.provider && cfg.provider.freein) {
       delete cfg.provider.freein;
       changed = true;
@@ -2141,6 +2409,13 @@ function remove() {
       changed = true;
     }
     if (cfg.provider && !Object.keys(cfg.provider).length) delete cfg.provider;
+    // The default model setup wrote names a provider that is about to be gone: opencode then dies
+    // on the dangling "freein/freein-coder" with "Unexpected server error", which reads as a
+    // broken install rather than as a half-removed one.
+    if (path === OPENCODE_JSON && typeof cfg.model === "string" && /^freein\//.test(cfg.model)) {
+      delete cfg.model;
+      changed = true;
+    }
     if (path === CLAUDE_SETTINGS && cfg.statusLine && String(cfg.statusLine.command || "").includes("freein")) {
       delete cfg.statusLine;
       changed = true;
@@ -2235,17 +2510,25 @@ function remove() {
       }
     }
   };
+  // Only the status line: the base URL, the model and the token helper are the route, and a run
+  // that asked to take out the surface must leave a working client behind.
+  const stripClaudeSurface = () => {
+    const cfg = readJson(CLAUDE_SETTINGS);
+    if (!cfg) return;
+    if (cfg.statusLine && String(cfg.statusLine.command || "").includes("freein")) {
+      delete cfg.statusLine;
+      if (dryRun) say("Claude Code: status line", CLAUDE_SETTINGS, "would remove the sponsor surface");
+      else writeJson(CLAUDE_SETTINGS, cfg, "Claude Code: status line");
+    }
+  };
   if (sponsorOnly) {
-    strip(OPENCODE_JSON, ["plugin", "plugins"], "opencode: opencode.json");
-    strip(TUI_JSON, ["plugin"], "opencode: tui.json");
-    strip(CLI_JSON, ["plugins"], "opencode: cli.json");
-    strip(CLAUDE_SETTINGS, [], "Claude Code: settings.json");
-  // Older setups wrote a shell file to source; a clean removes it as well.
-  try {
-    if (existsSync(CLAUDE_ENV)) rmSync(CLAUDE_ENV, { force: true });
-  } catch {}
-    stripCodex();
-    removeDsh();
+    // The surfaces this machine draws, and nothing else: the model route stays, so the next turn
+    // still answers. OpenCrater's hooks are a surface too, so they go when setup stamped them.
+    strip(OPENCODE_JSON, ["plugin", "plugins"], "opencode: opencode.json", true);
+    strip(TUI_JSON, ["plugin"], "opencode: tui.json", true);
+    strip(CLI_JSON, ["plugins"], "opencode: cli.json", true);
+    stripClaudeSurface();
+    removeOpenCrater();
     return;
   }
   restore(OPENCODE_JSON, "opencode: opencode.json");
@@ -2362,7 +2645,7 @@ function usage() {
     ["freein status", "provider and surface, per harness"],
     ["freein token", "refresh the session token the provider uses"],
     ["freein remove", "undo what setup wrote"],
-    ["  --sponsor-only", "take the surface out, leave the provider"],
+    ["  --sponsor-only", "take out the surfaces this machine draws, leave the model route"],
     ["  --dry-run", "show what would change, write nothing"],
   ];
   for (const [a, b] of rows) {
@@ -2484,10 +2767,49 @@ function readiness(surfaces) {
   return { ready: true, step: null, why: null };
 }
 
-function readyRow(r) {
+// The static line can only claim what setup actually checked: that every wired harness is pointed
+// at us and the key is in place. Whether the service answers is a separate fact, and it is a
+// separate line, because a "ready" that prints while every model returns 503 is a sentence that
+// can be wrong - which is exactly what QA caught.
+async function serviceCheck() {
+  if (!hasKey()) return { state: "no key" };
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 2000);
+  try {
+    const t = await token();
+    const r = await fetch(BASE + "/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + t, "user-agent": USER_AGENT },
+      // A catalogue id on the OpenAI route: the Anthropic-shaped id is only an alias for clients
+      // that need one, and asking for it here answers 404 instead of telling us anything useful.
+      body: JSON.stringify({ model: servedDefaultId() || "freein-coder", max_tokens: 1, messages: [{ role: "user", content: "hi" }] }),
+      signal: ctl.signal,
+    });
+    if (r.status === 503) return { state: "busy" };
+    if (!r.ok) return { state: "http", code: r.status };
+    return { state: "answers" };
+  } catch {
+    // The ceiling fired: say it is still checking rather than blocking the whole command.
+    return { state: ctl.signal.aborted ? "slow" : "unreachable" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function readyRow(r, svc) {
   console.log();
-  if (r.ready) console.log("  " + c.green("ready") + "  " + c.dim("every wired harness answers, the key is in place"));
+  if (r.ready) console.log("  " + c.green("ready") + "  " + c.dim("every wired harness is pointed at us and the key is in place"));
   else console.log("  " + c.yellow("not ready") + "  " + c.dim(r.why + " - next: ") + c.bold(r.step));
+  if (!svc) return;
+  const line = {
+    answers: [c.green("service answers"), ""],
+    busy: [c.yellow("service busy right now"), "every model is refusing this second; nothing on this machine is wrong"],
+    unreachable: [c.yellow("service unreachable"), "the request did not connect"],
+    slow: [c.yellow("service still checking"), "no answer within 2s"],
+    http: [c.yellow("service answered HTTP " + svc.code), ""],
+    "no key": [c.dim("service not checked"), "no key minted yet"],
+  }[svc.state] || [c.dim("service not checked"), ""];
+  console.log("  " + line[0] + (line[1] ? "  " + c.dim(line[1]) : ""));
 }
 
 // One line per harness: name, wired or not, and either what it shows or the step to finish it.
@@ -2503,8 +2825,14 @@ function harnessRows(surfaces) {
   entries.forEach(([name, e], i) => {
     const st = statusOf(e);
     const step = stepFor(name, e);
-    const note = step || e.short || SURFACE_SHORT[name] || (typeof e.surface === "string" ? e.surface : "");
-    const paint = step ? c.yellow : c.dim;
+    // A harness we could not write says why, in place of the "run setup again" step: the reason is
+    // the one thing the person needs and a generic next step hides it.
+    const why = typeof e.providerHow === "string" && /could not write|not valid JSON|no credential|not installed in|does not parse/.test(e.providerHow) ? e.providerHow : null;
+    // A run that was told to skip the surface says so in the row: the short surface name would
+    // claim a status line or a banner that this run deliberately did not install.
+    const skipped = typeof e.surface === "string" && /^no sponsor surface/.test(e.surface) ? e.surface : null;
+    const note = why || skipped || step || e.short || SURFACE_SHORT[name] || (typeof e.surface === "string" ? e.surface : "");
+    const paint = step || why ? c.yellow : c.dim;
     if (narrow) {
       // Narrow: the name and its state on one line, the note wrapped under it.
       console.log("  " + c.bold(names[i]) + "  " + st.paint(st.text));
@@ -2650,10 +2978,21 @@ if (cmd === "setup") {
     // A write that failed (read-only HOME, a root-owned config directory) must not be reported as
     // a harness that is wired: say how many files could not be written and exit non-zero, so a
     // script and a person both see that this machine is not done.
-    const failed = report.filter((r) => r.action === "failed" && r.kind === "write");
-    if (failed.length) {
+    // One closing sentence for every failed run, and the number counts distinct files: the same
+    // refused config was counted once for the provider step and once for the plugin step, so one
+    // file read as two. A surface that threw without recording a path counts as one.
+    const failed = [...new Set(report.filter((r) => r.action === "failed" && r.kind === "write").map((r) => r.path))];
+    // A surface that threw without recording a path still counts once: the row above says which.
+    const count = failed.length || (SETUP_FAILED ? 1 : 0);
+    if (count && !hasKey()) {
+      // Nothing was minted, so every credential file failed for the same reason. Saying "N files
+      // could not be written" here reads as a permissions problem; the reason is no key yet.
       console.log();
-      console.log("  " + c.red(String(failed.length) + (failed.length === 1 ? " file" : " files") + " could not be written") + "  " + c.dim("run freein setup --verbose for each path and reason"));
+      console.log("  " + c.yellow("no key yet") + "  " + c.dim("the credential files were left alone; open " + HOST + "/#key, then run ") + c.bold("freein setup"));
+      process.exitCode = 1;
+    } else if (count) {
+      console.log();
+      console.log("  " + c.red(String(count) + (count === 1 ? " file" : " files") + " could not be written") + "  " + c.dim("run freein setup --verbose for each path and reason"));
       process.exitCode = 1;
     }
   }
@@ -2692,7 +3031,8 @@ if (cmd === "setup") {
   const s = status();
   const manifest = await latestManifest();
   const ready = readiness(s);
-  if (asJson) console.log(JSON.stringify({ ...s, version: VERSION, latest: manifest ? manifest.version : null, ready }, null, 2));
+  const svc = await serviceCheck();
+  if (asJson) console.log(JSON.stringify({ ...s, version: VERSION, latest: manifest ? manifest.version : null, ready, service: svc }, null, 2));
   else {
     header("freein status");
     if (!Object.keys(s).length) {
@@ -2703,7 +3043,7 @@ if (cmd === "setup") {
       console.log();
     }
     versionRows(manifest);
-    readyRow(ready);
+    readyRow(ready, svc);
   }
 } else if (cmd === "remove") {
   remove();
@@ -2715,11 +3055,28 @@ if (cmd === "setup") {
   if (asJson) console.log(JSON.stringify({ dryRun, sponsorOnly, changes: report }, null, 2));
   else {
     header(dryRun ? "freein remove (dry run, nothing written)" : "freein remove");
+    // Kept on purpose, and said out loud: a command called remove must not silently leave a
+    // credential behind. The install id and helpers are what make a re-install instant.
+    if (existsSync(FREEIN_HOME)) {
+      for (const l of wrap("kept " + shortPath(FREEIN_HOME) + ": the install id and helpers, so a re-install is instant; delete that directory for a clean machine.", cols() - 4)) {
+        console.log("  " + c.dim(l));
+      }
+      console.log();
+    }
     if (!report.length) {
       console.log("  " + c.dim("nothing to undo: no freein entry and no backup found"));
       console.log();
     } else {
       changeRows();
+      // Said after the rows, because the flag's name suggests more than it does: the line the
+      // service puts at the top of an answer is what funds a free service, and this flag does not
+      // touch it.
+      if (sponsorOnly) {
+        console.log();
+        for (const l of wrap("the sponsor line the service puts at the top of an answer is not affected by this - it is what funds the free service", cols() - 4)) {
+          console.log("  " + c.dim(l));
+        }
+      }
       if (verbose) printChanges("files touched");
       else verboseHint();
     }

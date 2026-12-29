@@ -3,7 +3,17 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const API = globalThis.__FREEIN_API_URL__ || 'https://freein-api.zhypixa1.workers.dev/v1';
+    // One base URL across every freein client: the page's host, which proxies /v1 to the worker
+    // through functions/v1/[[path]].js and carries the caller's address across so the rate limit
+    // stays per caller. Going straight to workers.dev skips that function, which is how this one
+    // surface ended up counted on a different address from every other client. FREEIN_BASE_URL is
+    // the override when the front door itself is unwell.
+    const API = globalThis.__FREEIN_API_URL__ || (function () {
+      let b = '';
+      try { b = String(process.env.FREEIN_BASE_URL || ''); } catch (e) {}
+      if (!b) b = 'https://freein-ai.pages.dev/v1';
+      return b.replace(/\/+$/, '').replace(/\/v1$/, '') + '/v1';
+    })();
     // Name the client on every request: a library default user agent is what the workers.dev
     // user-agent block refuses. The freein version is written beside the config by setup; the
     // loader here may not expose fs, so a failed read is simply "freein".

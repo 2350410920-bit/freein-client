@@ -19,7 +19,17 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 
-const BASE = "https://freein-api.zhypixa1.workers.dev/v1"
+// One base URL across every freein client: the page's host, which proxies /v1 to the worker
+// through functions/v1/[[path]].js and carries the caller's address across. Going straight to
+// workers.dev skips that function, so this surface was counted on a different address from every
+// other client. FREEIN_BASE_URL is the override when the front door itself is unwell.
+function freeinBase() {
+  let b = ""
+  try { b = String(process.env.FREEIN_BASE_URL || "") } catch (e) {}
+  if (!b) b = "https://freein-ai.pages.dev/v1"
+  return b.replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1"
+}
+const BASE = freeinBase()
 const SURFACE_BANNER = "opencode.desktop.banner"
 const SURFACE_CARD = "opencode.panel.card"
 // The square badge, for the one slot whose box is too small and too wide for a banner.
