@@ -126,7 +126,7 @@ async function latestManifest() {
 // What /v1/models publishes today. A picker that lists an id we no longer advertise is a
 // promise we do not keep, so this list follows the endpoint: the old deepseek-v4.1-1214 still
 // resolves as an alias, but it is not advertised and nothing we write should name it.
-const MODELS = ["freein-coder", "deepseek-v4.1-flash", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"];
+const MODELS = ["deepseek-v4.1-flash", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"];
 
 // A stub on the registry (the placeholder npm leaves while a staged publish is being released)
 // installs nothing useful: refuse to run rather than write half a config from it.
@@ -1122,8 +1122,8 @@ function claudeDesktop() {
     "credential: Helper script -> " + CLAUDE_TOKEN_SH + " (or a static fi_s_ key)",
     "auth scheme: Bearer",
     // The app rejects a bare gateway id in the Model list ("Doesn't look like an Anthropic model"),
-    // so the Model ID is a real Anthropic id and freein-coder is only the display name.
-    "Model ID: claude-sonnet-5    display name: freein-coder",
+    // so the Model ID is a real Anthropic id and the display name is freein's own.
+    "Model ID: claude-sonnet-5    display name: freein",
     // The app has a Custom inference headers field, so it can ask for the picture-shaped answer
     // line like any other client.
     "Custom inference headers: x-freein-ad-format: image",
@@ -1298,7 +1298,7 @@ function dshStatus() {
 
 const CODEX_CONFIG = join(HOME, ".codex", "config.toml");
 const CODEX_ENV = join(HOME, ".config", "freein", "codex.env");
-const CODEX_MODEL = "freein-coder";
+const CODEX_MODEL = "deepseek-v4.1-flash";
 
 // Codex dropped the Chat Completions wire API. Verified on 2026-12-25: 0.44.0, 0.85.0,
 // 0.90.0 and 0.94.0 accept wire_api = "chat" (0.85 and later with a deprecation warning),
@@ -1582,7 +1582,9 @@ function stripCodexConfig(current) {
     const kv = /^\s*([A-Za-z0-9_]+)\s*=/.exec(line);
     // Only our own values go: a "model" line under someone else's provider table is theirs.
     if (section === null && kv && own.has(kv[1]) && /freein/.test(line + current)) {
-      const isOurs = kv[1] === "model_provider" ? /freein/.test(line) : kv[1] === "model" ? /freein-coder/.test(line) : true;
+      // Any id we may have written counts as ours, not one hard-coded name: setup can write a
+      // different served model when the person picks one, and remove must still take it out.
+      const isOurs = kv[1] === "model_provider" ? /freein/.test(line) : kv[1] === "model" ? MODELS.some((m) => line.includes(m)) : true;
       if (isOurs) continue;
     }
     out.push(line);
@@ -2410,7 +2412,7 @@ function remove() {
     }
     if (cfg.provider && !Object.keys(cfg.provider).length) delete cfg.provider;
     // The default model setup wrote names a provider that is about to be gone: opencode then dies
-    // on the dangling "freein/freein-coder" with "Unexpected server error", which reads as a
+    // on the dangling "freein/<model>" with "Unexpected server error", which reads as a
     // broken install rather than as a half-removed one.
     if (path === OPENCODE_JSON && typeof cfg.model === "string" && /^freein\//.test(cfg.model)) {
       delete cfg.model;
@@ -2782,7 +2784,7 @@ async function serviceCheck() {
       headers: { "content-type": "application/json", authorization: "Bearer " + t, "user-agent": USER_AGENT },
       // A catalogue id on the OpenAI route: the Anthropic-shaped id is only an alias for clients
       // that need one, and asking for it here answers 404 instead of telling us anything useful.
-      body: JSON.stringify({ model: servedDefaultId() || "freein-coder", max_tokens: 1, messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: servedDefaultId() || "deepseek-v4.1-flash", max_tokens: 1, messages: [{ role: "user", content: "hi" }] }),
       signal: ctl.signal,
     });
     if (r.status === 503) return { state: "busy" };

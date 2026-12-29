@@ -1,9 +1,9 @@
 # freein provider + default model + sponsor suppression header, for 0.2.7.
 #
-# The picker carries the ids /v1/models publishes, and nothing else. freein-coder is the route the
-# endpoint switches between its own underlying models; the rest are listed under their public ids
-# exactly as the endpoint advertises them. An id that is no longer published is not listed here,
-# because a picker that offers a name we do not serve is a promise we cannot keep.
+# The picker carries the ids /v1/models publishes, and nothing else, under their public ids
+# exactly as the endpoint advertises them: deepseek-v4.1-flash is the served default and the one a
+# fresh install asks for. An id that is no longer published is not listed here, because a picker
+# that offers a name we do not serve is a promise we cannot keep.
 #
 # Difference from the published 0.2.2 row: no constant Authorization. The credential is
 # FREEIN_TOKEN, minted by index.js from the install id and refreshed before it expires; dsh
@@ -20,12 +20,11 @@
         headers:
           x-freein-sponsor: client
         models:
-          - id: freein-coder
           - id: deepseek-v4.1-flash
 - id: agent-default-model
   config:
     provider: freein
-    model: freein-coder
+    model: deepseek-v4.1-flash
 - insert:
     - id: freein-sponsor
       name: 'freein-dsh'
