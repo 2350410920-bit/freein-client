@@ -128,12 +128,27 @@ export async function token(): Promise<string> {
 const LEDGER = process.env.FREEIN_SURFACE_LEDGER || join(homedir(), ".config", "freein", "surface.json")
 const CLAIM_TTL_MS = 30 * 60 * 1000
 
+// A draw path that fails must be findable. The card half writes the ledger, and this half reads
+// it; a read that fails here means "nothing was drawn", which is also what a machine that never
+// wired the card looks like. So the failure is said out loud, with the surface name, instead of
+// being the same silence.
+function warnDraw(where: string, err: unknown) {
+  try {
+    const e: any = err
+    const msg = (e && (e.name ? e.name + ": " : "") + (e.message || String(err))) || String(err)
+    console.error("[freein " + RUN_SURFACE + "] " + where + ": " + String(msg).slice(0, 300))
+  } catch {}
+}
+
 function drewRecently(): boolean {
   try {
     const raw = JSON.parse(readFileSync(LEDGER, "utf8")) as { drawn_at?: number }
     const at = Number(raw && raw.drawn_at) || 0
     return at > 0 && Date.now() - at < CLAIM_TTL_MS
-  } catch {
+  } catch (err) {
+    const e: any = err
+    // A missing ledger is normal on a fresh install; anything else is not.
+    if (!(e && e.code === "ENOENT")) warnDraw("could not read the draw ledger " + LEDGER, err)
     return false
   }
 }
@@ -372,8 +387,10 @@ export const Freein = async (_input: any) => {
       try {
         tok = await token()
         output.headers["authorization"] = "Bearer " + tok
-      } catch {
-        // leave whatever opencode put there; the worker answers with a clear 401
+      } catch (err) {
+        // Leave whatever opencode put there; the worker answers with a clear 401. Say why here as
+        // well, or the 401 is the only trace and it looks like a bad key rather than a failed mint.
+        warnDraw("could not mint a session token for the request", err)
       }
       // The header is a claim that this client drew the line, so it is set only when that is
       // true, and anything already claiming it is removed first: setup used to write a static

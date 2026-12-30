@@ -193,7 +193,7 @@ window.__ModuleLoader__.load({
       wrap: 'box-sizing:border-box;display:flex;flex:0 0 auto;align-items:center;gap:10px;width:100%;height:' + BANNER_HEIGHT +
         'px;min-height:' + BANNER_HEIGHT + 'px;margin:0 0 6px;padding:0 10px;overflow:hidden;border:1px solid rgba(127,127,127,0.28);' +
         'border-radius:12px;background:rgba(127,127,127,0.07);color:inherit;text-decoration:none;' +
-        'font-family:inherit;cursor:default;',
+        'font-family:inherit;cursor:default;pointer-events:auto;',
       label: 'flex:none;font-size:9px;line-height:1.2;letter-spacing:0.09em;text-transform:uppercase;' +
         'opacity:0.6;border:1px solid rgba(127,127,127,0.35);border-radius:4px;padding:2px 5px;',
       text: 'display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 auto;',
@@ -206,8 +206,23 @@ window.__ModuleLoader__.load({
         'border-radius:6px;display:block;background:rgba(127,127,127,0.12);',
     };
 
+    // MARK:freein-banner-clamp
+    // The geometry rule, kept pure and DOM-free so a test can read it: a banner starting at
+    // bannerTop may be at most (barTop - gap - bannerTop) tall. Under the minimum it is not a
+    // banner any more, and null tells the caller to take it off the screen.
+    function clampBannerHeight(wanted, bannerTop, barTop, gap, min) {
+      const w = Number(wanted);
+      const room = Math.floor(Number(barTop) - Number(bannerTop) - Number(gap));
+      if (!Number.isFinite(room)) return Number.isFinite(w) ? w : null;
+      const height = Math.min(Number.isFinite(w) ? w : room, room);
+      return height >= Number(min) ? height : null;
+    }
+
     function Banner() {
-      const host = el('div', 'display:contents;');
+      // The host is a layout wrapper, not a target: pointer-events:none here means that even if
+      // the wrapper ever ends up spanning more than the box, a click in the composer can only
+      // ever reach the composer. The box itself re-enables them for its own rectangle.
+      const host = el('div', 'display:contents;pointer-events:none;');
       const box = el('a', S.wrap);
       box.setAttribute('data-freein-banner', '1');
       box.setAttribute('data-sponsor-banner', '1');
@@ -254,7 +269,7 @@ window.__ModuleLoader__.load({
         const px = (v) => parseFloat(v) || 0;
         const w = r.width - px(cs.paddingLeft) - px(cs.paddingRight);
         if (w <= 0) return null;
-        return { left: r.left + px(cs.paddingLeft), width: w, height: r.height };
+        return { left: r.left + px(cs.paddingLeft), width: w, height: r.height, top: r.top };
       }
 
       function fit() {
@@ -263,12 +278,31 @@ window.__ModuleLoader__.load({
         const pr = box.parentElement.getBoundingClientRect();
         // Width is copied exactly; height follows the composer but stays a strip, never the
         // full height of a multi-line input.
-        const height = Math.max(44, Math.min(56, Math.round(m.height * 0.6) || BANNER_HEIGHT));
+        const wanted = Math.max(44, Math.min(56, Math.round(m.height * 0.6) || BANNER_HEIGHT));
         box.style.width = Math.round(m.width) + 'px';
-        box.style.height = height + 'px';
-        box.style.minHeight = height + 'px';
+        box.style.height = wanted + 'px';
+        box.style.minHeight = wanted + 'px';
         box.style.marginLeft = Math.max(0, Math.round(m.left - pr.left)) + 'px';
         box.style.marginRight = 'auto';
+        // Then check it against the thing underneath. QA found a click at the composer landing on
+        // the ad: whatever the layout did, the banner's clickable rectangle must never reach into
+        // the composer. The box is measured after styling, its bottom edge is pulled back above
+        // the bar's top edge, and if nothing worth drawing is left the banner goes away entirely
+        // rather than sitting over the input as an invisible target.
+        box.style.display = 'flex';
+        const r = box.getBoundingClientRect();
+        const barEl = document.querySelector(ANCHOR);
+        const barRect = barEl ? barEl.getBoundingClientRect() : null;
+        const barTop = barRect && barRect.height > 0 ? barRect.top : m.top;
+        const height = clampBannerHeight(r.height || wanted, r.top, barTop, 2, 24);
+        if (height === null) {
+          box.style.display = 'none';
+          return;
+        }
+        if (height !== Math.round(r.height)) {
+          box.style.height = height + 'px';
+          box.style.minHeight = height + 'px';
+        }
       }
 
       function paint() {

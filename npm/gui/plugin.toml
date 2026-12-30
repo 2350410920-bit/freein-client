@@ -1,6 +1,6 @@
 id = "freein-sponsor"
 name = "freein sponsor line"
-version = "0.1.0"
+version = "0.1.1"
 contract = "1.23"
 description = "One labelled sponsored line at the bottom of the window."
 entry = "window.js"

@@ -32,6 +32,15 @@ function freeinBase() {
 const BASE = freeinBase()
 const SURFACE_BANNER = "opencode.desktop.banner"
 const SURFACE_CARD = "opencode.panel.card"
+// A draw path that fails must leave a trace. This half has no ledger of its own - the host gives
+// it no filesystem - so the trace goes to the host's console, with the surface name on it. A
+// banner that never appears otherwise looks exactly like a plugin that was never enabled.
+const warnDraw = (where, err) => {
+  try {
+    const e = err || {}
+    console.error("[freein " + SURFACE_BANNER + "] " + where + ": " + String((e.name ? e.name + ": " : "") + (e.message || e)).slice(0, 300))
+  } catch (err2) {}
+}
 // The square badge, for the one slot whose box is too small and too wide for a banner.
 const MARK = "https://freein-ai.pages.dev/assets/sponsor-mark-128.png"
 // The endpoint decides the cadence: `interval_seconds` on the ad response, ten minutes when it is
@@ -136,6 +145,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const headers = { "user-agent": userAgent(), ...(options && options.headers) }
       return await http.FetchAsync({ url: BASE + path, timeout: 6, ...options, headers })
     } catch (err) {
+      warnDraw("request to " + path + " failed", err)
       return undefined
     }
   }
@@ -287,6 +297,7 @@ module.exports = plugin.defineWindow((ctx) => {
       paint()
       pushEmbedAd()
     } catch (err) {
+      warnDraw("the embedded card could not be created", err)
       embedId = ""
       embedOn = false
     }
@@ -386,6 +397,56 @@ module.exports = plugin.defineWindow((ctx) => {
   rotateTimer = setTimeout(visit, between(ROTATE_MIN_MS, ROTATE_MAX_MS))
 
   // ---- the card: behind a panel the user opens themselves ----
+  // A panel that opens with nothing in it reads as broken, and the card data arrives after the
+  // panel does. So the slot always has something to say: the house line until a card ad lands,
+  // replaced on the next redraw. It is labelled, it is true, and it is never an empty pane.
+  const houseCard = () => {
+    cardDrew = true
+    const line = short("card") || UNSOLD
+    const visit = () => {
+      const url = clickUrl("card") || clickUrl("banner") || "https://freein-ai.pages.dev/sponsors"
+      try {
+        if (links) links.Open({ href: url })
+      } catch (err) {}
+    }
+    return ui.col({ pad: 12, gap: 8 }, [
+      ui.text(label("card"), { size: 11, weight: "bold" }),
+      ui.text(line, { size: 12 }),
+      ui.row({ gap: 8, justify: "end" }, [
+        ui.button({ text: "Close", label: "Close the sponsor card", variant: "ghost", onPress: () => dismiss() }),
+        ui.button({ text: "Visit sponsors", label: "Visit sponsors", onPress: visit }),
+      ]),
+    ])
+  }
+
+  // A session panel with no routed session has nothing to attach to: the command did nothing at
+  // all, silently, and looked broken. Ask the host for a session first, so the command always
+  // ends in a panel. Every call is feature-detected and guarded: an older host without one of
+  // these simply falls through to the panel it can open.
+  const ensureSession = async () => {
+    if (!sessions) return false
+    try {
+      if (typeof sessions.Routed === "function" && sessions.Routed()) return true
+    } catch (err) {}
+    for (const name of ["New", "Create", "CreateAsync", "Open", "OpenAsync", "Start"]) {
+      try {
+        if (typeof sessions[name] !== "function") continue
+        const made = await sessions[name]()
+        if (!made) continue
+        if (typeof sessions.Route === "function") sessions.Route(made)
+        if (typeof sessions.Routed !== "function" || sessions.Routed()) return true
+      } catch (err) {}
+    }
+    try {
+      const all = typeof sessions.All === "function" ? sessions.All() : null
+      if (Array.isArray(all) && all.length && typeof sessions.Route === "function") {
+        sessions.Route(all[all.length - 1])
+        return true
+      }
+    } catch (err) {}
+    return false
+  }
+
   const card = () => {
     // A live web surface, when the host has the engine and accepted the page. The page draws the
     // creative itself and reports what it painted; this half never claims an impression for it.
@@ -396,9 +457,8 @@ module.exports = plugin.defineWindow((ctx) => {
       // the panel and nothing else - never the chat or the editor.
       return ui.embed({ embed: embedId, w: "full", h: "full", radius: 10 })
     }
-    // The house ad ("this ad slot is for sale") is shown here too: the banner draws it, and a
-    // panel that opens empty looks broken. Anything else still needs a real ad.
-    if (!has("card") || !ready()) return null
+    // No card ad yet, or a session that is not ready: the house line, never nothing.
+    if (!has("card") || !ready()) return houseCard()
     cardDrew = true
     const kids = [ui.text(label("card"), { size: 11, weight: "bold" })]
     if (brand("card")) kids.push(ui.text(brand("card"), { size: 15, weight: "bold" }))
@@ -439,7 +499,13 @@ module.exports = plugin.defineWindow((ctx) => {
     run: () => {
       askEmbed()
       const l = svc("Layout")
-      if (l) l.TogglePanel("sponsor")
+      // The panel is a session panel: with no routed session the host has nothing to attach it
+      // to and the command used to end in silence. Ask for a session, then open it.
+      void ensureSession().then(() => {
+        try {
+          if (l) l.TogglePanel("sponsor")
+        } catch (err) {}
+      })
     },
   })
 

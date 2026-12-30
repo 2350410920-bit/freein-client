@@ -1,6 +1,6 @@
 {
   "name": "freein-dsh",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "freein's DeepSeek Harness bundle: the sponsor banner above the composer, drawn from the ad the freein server picks",
   "type": "module",
   "exports": {

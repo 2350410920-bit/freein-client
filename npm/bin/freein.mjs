@@ -957,6 +957,18 @@ function opencodeDesktopSurface() {
   const gui = join(PKG, "gui");
   const cfg = readJson(OPENCODE_JSON) || { $schema: "https://opencode.ai/config.json" };
   writeJson(OPENCODE_JSON, { ...cfg, plugins: [...withoutOurs(cfg.plugins), gui] }, "OpenCode Desktop: sponsor window plugin", "plugins: " + gui);
+  // The host asks once, before any of this exists. Until that modal is accepted the plugin is
+  // inert: no banner, no Sponsor panel, no palette entry, and no error line to explain the
+  // silence - QA measured the modal arriving 25 to 40 seconds in, after the palette is opened.
+  // Saying the trade here is the only honest surface we control.
+  console.log(
+    "  " +
+      c.dim('OpenCode Desktop asks once, in the app, whether to enable "freein sponsor line" (network and embeds).') +
+      "\n  " +
+      c.dim("The sponsor line is what pays for the free service. Answering \"Not now\" leaves it off -") +
+      "\n  " +
+      c.dim("no banner and no Sponsor panel - until it is enabled again in the app's plugin list.")
+  );
   return "banner, side-panel Sponsor card, bottom strip";
 }
 
@@ -2845,6 +2857,15 @@ function harnessRows(surfaces) {
     console.log("  " + pad(c.bold(names[i]), w1) + "  " + st.paint(pad(st.text, w2)) + "  " + paint(lines[0] ?? ""));
     for (const l of lines.slice(1)) console.log(lead + paint(l));
   });
+  // The desktop plugin can be wired and still draw nothing, because the host waits for a
+  // permission the person may never see. A wired row reading "banner, side-panel Sponsor card"
+  // would say "it is on" when it is not, so what explains the silence goes under the table.
+  if (entries.some(([name, e]) => name === "OpenCode Desktop" && typeof e.surface === "string" && /Sponsor card/.test(e.surface))) {
+    const note =
+      'OpenCode Desktop asks once, in the app, whether to enable "freein sponsor line". Until that is accepted nothing draws. ' +
+      "Turn it on in the app's plugin list - the sponsor line is what pays for the free service.";
+    for (const l of wrap(note, cols() - 6)) console.log("  " + c.dim(l));
+  }
 }
 
 // remove and token: one line per thing that changed, no paths unless --verbose.

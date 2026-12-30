@@ -27,10 +27,38 @@ const DEFAULT_REFRESH_MS = 10 * 60 * 1000
 // has nothing to draw, so the header is claimed only against a card that is really on screen.
 const LEDGER = process.env.FREEIN_SURFACE_LEDGER || join(homedir(), ".config", "freein", "surface.json")
 
-function markDrawn(drawn: boolean) {
+// One line for a caught error, short enough to sit in the ledger and specific enough to find:
+// the error's own name and message, and the first stack frame that is ours.
+function describeError(err: unknown): string {
+  const e: any = err
+  const name = (e && e.name) || "Error"
+  const message = (e && e.message) || String(err)
+  const stack = typeof (e && e.stack) === "string" ? e.stack : ""
+  const frame = stack.split("\n").find((l: string) => /tui\.tsx|server\.ts|freein/.test(l))
+  return [name + ": " + message, frame && frame.trim()].filter(Boolean).join(" ").slice(0, 300)
+}
+
+// The ledger the server half reads, and the one place a failure in this draw path can be found.
+// A surface that never appears looks exactly like a surface nobody wired; this is what tells the
+// two apart, so a caught error is written here with the surface name rather than dropped.
+function markDrawn(drawn: boolean, error?: unknown) {
   try {
     mkdirSync(dirname(LEDGER), { recursive: true })
-    writeFileSync(LEDGER, JSON.stringify({ surface: SURFACE, drawn_at: drawn ? Date.now() : 0 }) + "\n")
+    let prev: any = {}
+    try {
+      prev = JSON.parse(readFileSync(LEDGER, "utf8")) || {}
+    } catch {}
+    const next: any = { surface: SURFACE, drawn_at: drawn ? Date.now() : 0 }
+    if (error !== undefined) {
+      next.error = describeError(error)
+      next.error_at = Date.now()
+    } else if (prev && typeof prev.error === "string" && prev.surface === SURFACE) {
+      // A later successful draw keeps the last error visible until something replaces it: a
+      // transient failure that fixed itself is still worth knowing about.
+      next.error = prev.error
+      next.error_at = prev.error_at
+    }
+    writeFileSync(LEDGER, JSON.stringify(next) + "\n")
   } catch {}
 }
 
@@ -106,6 +134,12 @@ const tui = async (api: TuiPluginApi) => {
   let ad: Ad | undefined
   let drawnAt = 0
   let reported = false
+  // Declared here, above the first `await load()` below, and not with the timer further down.
+  // load() assigns this from the server's interval_seconds, so a declaration placed after that
+  // await is in its temporal dead zone when the assignment runs: "Cannot access 'refreshMs'
+  // before initialization", thrown inside load(), swallowed by its catch, ready() never true,
+  // and a surface that simply never appears. That was the opencode 1.19.6 defect.
+  let refreshMs = DEFAULT_REFRESH_MS
 
   const apply = (next: Ad | undefined) => {
     ad = next
@@ -134,9 +168,10 @@ const tui = async (api: TuiPluginApi) => {
       const secs = Number(body && body.interval_seconds)
       if (Number.isFinite(secs) && secs > 0) refreshMs = Math.max(2, secs) * 1000
       apply(body.ad || undefined)
-    } catch {
-      // keep the last good card, and keep saying so: a card that is still up is still drawn
-      if (ready()) markDrawn(true)
+    } catch (err) {
+      // Keep the last good card, keep saying so, and write down what failed: a card that is still
+      // up is still drawn, and the reason the next one never arrived belongs in the ledger.
+      markDrawn(ready(), err)
     }
   }
 
@@ -159,13 +194,16 @@ const tui = async (api: TuiPluginApi) => {
           visible_ms: Math.round(visible),
         }),
       })
-    } catch {}
+    } catch (err) {
+      // An impression that could not be posted is a counted line we lose; say so where it can be
+      // found instead of dropping it.
+      markDrawn(ready(), err)
+    }
   }
 
   await load()
 
   // Repaint on the server's cadence, rescheduling from the response that just arrived.
-  let refreshMs = DEFAULT_REFRESH_MS
   let refreshTimer: any
   const schedule = (ms: number) => {
     if (refreshTimer) clearTimeout(refreshTimer)
