@@ -148,8 +148,11 @@ const tui = async (api: TuiPluginApi) => {
       markDrawn(false)
       return
     }
-    setLabel(next.label || "Sponsored")
-    setBrand(next.brand || "")
+    // The placement's own words are the whole line; a card that added "Sponsored" on top of a
+    // line that already says so would read as a machine talking twice.
+    const verbatim = (next as any).verbatim === true
+    setLabel(verbatim ? "" : next.label || "Sponsored")
+    setBrand(verbatim ? "" : next.brand || "")
     setHeadline(next.headline || next.short || "")
     drawnAt = Date.now()
     reported = false

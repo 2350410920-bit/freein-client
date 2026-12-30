@@ -293,6 +293,7 @@ async function drawRunLine(tok: string, key = ""): Promise<string> {
     let impression: string | undefined
     let ttlMs = MIN_DRAW_GAP_MS
     let minVisible = 1000
+    let verbatim = false
     try {
       const r = await fetch(BASE + "/ad?surface=" + encodeURIComponent(RUN_SURFACE) + "&lang=en", {
         headers: { authorization: "Bearer " + tok, "user-agent": userAgent() },
@@ -303,6 +304,9 @@ async function drawRunLine(tok: string, key = ""): Promise<string> {
         const ad = (body && body.ad) || {}
         text = String(ad.headline || ad.short || "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()
         impression = ad.impression_token
+        // A placement whose words carry their own disclosure is printed exactly as written;
+        // prefixing it with our label would read as a machine talking twice.
+        verbatim = ad.verbatim === true
         // The endpoint owns the cadence and the floor: read both, never assume them.
         const secs = Number(body && body.interval_seconds)
         // The endpoint's cadence is the gap between lines: a turn that starts inside it reuses the
@@ -322,7 +326,7 @@ async function drawRunLine(tok: string, key = ""): Promise<string> {
     }
     // Exactly one write for the machine, by the copy that won the mark.
     try {
-      process.stderr.write("Sponsored \u00b7 " + text + "\n")
+      process.stderr.write((verbatim ? text : "Sponsored \u00b7 " + text) + "\n")
     } catch {
       st.at = Date.now()
       st.text = ""

@@ -160,6 +160,16 @@ function draw() {
   if (!/^https?:\/\//.test(url)) url = "";
   const forced = process.env.FORCE_HYPERLINK || "";
   const links = forced === "1" || (forced !== "0" && LINK_HOSTS.has(process.env.TERM_PROGRAM || ""));
+  // A placement that carries its own disclosure is drawn as written. The link is still ours to
+  // place: the trailing address in the words becomes the hyperlink, and the words stay untouched.
+  if (ad.verbatim === true) {
+    const text = strip(ad.headline) || strip(ad.short);
+    if (!text) return "";
+    if (!url || !links) return text;
+    const at = text.search(/\S+$/);
+    if (at < 0) return text;
+    return text.slice(0, at) + "\x1b]8;;" + url + "\x1b\\" + text.slice(at) + "\x1b]8;;\x1b\\";
+  }
   const words = (brand ? brand + " - " : "") + (headline || short);
   let out = BOLD + label + RESET + " \u00b7 " + words;
   if (url && links) {
