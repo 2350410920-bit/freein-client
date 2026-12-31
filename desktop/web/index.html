@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>freein</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <div class="bar">
+    <span class="wordmark"><span class="free">free</span><span class="in">in</span></span>
+    <span class="spacer"></span>
+    <span class="pill" id="writesPill">writes allowed in this folder</span>
+    <button class="chip" id="folderChip" title="Change the folder the agent works in">no folder chosen</button>
+    <button class="icon-btn" id="recentBtn" title="Recent chats" aria-label="Recent chats">&#8635;</button>
+    <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">&#9881;</button>
+  </div>
+  <div class="workspace" id="workspaceRow">
+    <input id="folderInput" type="text" placeholder="/path/to/a/folder" spellcheck="false">
+    <button class="btn primary" id="folderSave">Use this folder</button>
+    <button class="btn" id="folderCancel">Cancel</button>
+  </div>
+</header>
+
+<main id="main"><div class="column">
+  <section class="invite" id="invite" hidden>
+    <h2>Enter your key</h2>
+    <p class="sub">freein gives you a key on the website, free and without an account. Paste it here once and this app remembers it.</p>
+    <div class="invite-row">
+      <input id="keyInput" type="password" placeholder="fi_..." spellcheck="false" autocomplete="off">
+      <button class="btn primary" id="keySave">Continue</button>
+    </div>
+    <p class="msg" id="keyMsg"></p>
+    <button class="btn" id="getKey">Get a key</button>
+  </section>
+
+  <section class="settings" id="recent" hidden>
+    <h2>Recent</h2>
+    <div class="card rows" id="recentList"></div>
+  </section>
+  <section class="settings" id="settings" hidden>
+    <h2>Settings</h2>
+    <div class="card rows">
+      <div class="row-item"><span class="k">Model</span><span class="v" id="setModel">auto</span></div>
+      <div class="row-item"><span class="k">Key</span><span class="v" id="setKey">checking</span></div>
+      <div class="row-item"><span class="k">Folder</span><span class="v" id="setFolder">none</span></div>
+      <div class="row-item">
+        <span class="k">Writes in this folder</span>
+        <button class="btn" id="setWrites">off</button>
+      </div>
+      <div class="row-item"><span class="k">Ad SDK</span><span class="v" id="setAds">not loaded</span></div>
+      <div class="row-item"><span class="k">Version</span><span class="v" id="setVersion"></span></div>
+    </div>
+    <button class="btn" id="newChat">Start a new chat</button>
+  </section>
+  <div class="empty" id="empty">
+    <h1>Hi</h1>
+    <p>What can I help with?</p>
+    <div class="suggestions">
+      <button class="suggestion" data-prompt="List the files in this folder and tell me what this project is.">What is in this folder?</button>
+      <button class="suggestion" data-prompt="Read the README and summarise it in three lines.">Summarise the README</button>
+    </div>
+  </div>
+  <div id="transcript"></div>
+</div></main>
+
+<footer>
+  <div class="inner">
+  <div class="composer">
+    <textarea id="prompt" rows="1" placeholder="Ask, or tell it to do something in this folder"></textarea>
+    <button class="send" id="send" title="Send">↑</button>
+  </div>
+  <div class="hint" id="hint">Every write and every command asks first.</div>
+  </div>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
