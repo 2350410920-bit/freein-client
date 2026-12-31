@@ -2814,15 +2814,24 @@ async function serviceCheck() {
 
 function readyRow(r, svc) {
   console.log();
-  if (r.ready) console.log("  " + c.green("ready") + "  " + c.dim("every wired harness is pointed at us and the key is in place"));
-  else console.log("  " + c.yellow("not ready") + "  " + c.dim(r.why + " - next: ") + c.bold(r.step));
+  // "ready" is a claim about the whole thing, so it is only printed when the service answered too.
+  // A ready line directly above "service answered HTTP 500" reads as a contradiction, and it is the
+  // first thing a new install shows when the flake lands on them.
+  const probeFailed = !!svc && (svc.state === "http" || svc.state === "unreachable");
+  if (r.ready && !probeFailed) {
+    console.log("  " + c.green("ready") + "  " + c.dim("every wired harness is pointed at us and the key is in place"));
+  } else if (r.ready) {
+    console.log("  " + c.dim("harnesses wired") + "  " + c.dim("every wired harness is pointed at us and the key is in place"));
+  } else {
+    console.log("  " + c.yellow("not ready") + "  " + c.dim(r.why + " - next: ") + c.bold(r.step));
+  }
   if (!svc) return;
   const line = {
     answers: [c.green("service answers"), ""],
     busy: [c.yellow("service busy right now"), "every model is refusing this second; nothing on this machine is wrong"],
-    unreachable: [c.yellow("service unreachable"), "the request did not connect"],
+    unreachable: [c.yellow("service did not answer"), "the request did not connect - run freein status again in a moment"],
     slow: [c.dim("service still starting"), "no answer within 6s yet - run freein status again in a moment"],
-    http: [c.yellow("service answered HTTP " + svc.code), ""],
+    http: [c.yellow("service did not answer"), "HTTP " + svc.code + " from our end, not something on this machine - run freein status again in a moment"],
     "no key": [c.dim("service not checked"), "no key minted yet"],
   }[svc.state] || [c.dim("service not checked"), ""];
   console.log("  " + line[0] + (line[1] ? "  " + c.dim(line[1]) : ""));
