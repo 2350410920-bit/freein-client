@@ -1,6 +1,6 @@
 {
   "name": "freein",
-  "version": "0.3.78",
+  "version": "0.3.79",
   "description": "Free open models for opencode, dsh, Claude Code and Codex, with one labelled sponsored line where the harness has somewhere honest to put it. One command installs it and mints its own key. MIT client, source at github.com/2350410920-bit/freein-client; the hosted proxy and worker are not open source.",
   "type": "module",
   "license": "MIT",

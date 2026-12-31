@@ -21,7 +21,7 @@
 //     line it really is rather than pretended into something bigger
 //     or faked
 //   - nothing is downloaded: it wires the files that ship inside this package, by absolute path
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync, readdirSync, realpathSync, chmodSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync, readdirSync, realpathSync, chmodSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -371,8 +371,7 @@ let MODELS_INFO = null;
 
 async function fetchModels() {
   try {
-    const t = await token();
-    const r = await fetch(BASE + "/models", { headers: { accept: "application/json", authorization: "Bearer " + t, "user-agent": USER_AGENT } });
+    const r = await apiFetch("/models", { headers: { accept: "application/json" } });
     if (!r.ok) return null;
     const body = await r.json();
     const list = Array.isArray(body?.data) ? body.data : [];
@@ -526,8 +525,6 @@ const CLAUDE_ENV = join(HOME, ".config", "freein", "claude.sh");
 // its install id can mint a fresh one at any time, so an expired token is never a lockout.
 const TTL_SECONDS = 30 * 24 * 3600;
 const REFRESH_WHEN_LEFT_MS = 24 * 3600 * 1000;
-// How long a minted token is trusted before setup asks for a new one.
-const STALE_AFTER_MS = 12 * 3600 * 1000;
 
 function installId() {
   try {
@@ -635,15 +632,15 @@ function knownToken() {
   return typeof saved.token === "string" ? saved.token : "";
 }
 
+// Minting is capped per address (a few keys every ten minutes, a handful a day), so a setup that
+// mints every time it runs hands a person a 429 that reads like the service is broken. The token
+// on disk is reused for as long as it is valid, and the only thing that mints is having no token
+// or having one the endpoint has stopped accepting - which is noticed on a 401, not guessed from
+// the token's age. See forgetToken() below.
 async function sessionToken() {
-  // Reuse a stored token while it has a day or more left; mint otherwise.
-  // Reuse is bounded by age as well as expiry. /v1/models answers 200 to a token the worker no
-  // longer accepts, so a revoked or rotated credential cannot be noticed from here cheaply; a
-  // token held for a while is simply re-minted, one POST, closing that window.
   try {
     const saved = JSON.parse(readFileSync(SESSION_FILE, "utf8"));
-    const young = !saved?.minted_at || Date.now() - Number(saved.minted_at) < STALE_AFTER_MS;
-    if (saved && typeof saved.token === "string" && Number(saved.expires_at) - Date.now() > REFRESH_WHEN_LEFT_MS && young) {
+    if (saved && typeof saved.token === "string" && Number(saved.expires_at) - Date.now() > REFRESH_WHEN_LEFT_MS) {
       return saved.token;
     }
   } catch {}
@@ -669,6 +666,31 @@ async function token() {
   if (TOKEN) return TOKEN;
   TOKEN = await sessionToken();
   return TOKEN;
+}
+
+// A token the endpoint refuses is the one case that earns a new mint: drop the stored one and the
+// in-memory copy, so the next call mints rather than replaying a dead credential.
+function forgetToken() {
+  TOKEN = "";
+  try {
+    unlinkSync(SESSION_FILE);
+  } catch {}
+}
+
+// One retry on 401, and only on 401: everything else is the endpoint's answer and is returned as
+// it came. This is what lets sessionToken() trust a token on disk instead of re-minting it on a
+// timer, which is what the mint cap punishes.
+async function apiFetch(path, init) {
+  const send = async () => {
+    const t = await token();
+    return fetch(BASE + path, { ...init, headers: { ...(init && init.headers), authorization: "Bearer " + t, "user-agent": USER_AGENT } });
+  };
+  let r = await send();
+  if (r.status === 401) {
+    forgetToken();
+    r = await send();
+  }
+  return r;
 }
 
 // Merge one model entry without silently dropping a parameter the person set. The catalogue says
@@ -2795,10 +2817,9 @@ async function serviceCheck() {
   // that read like a failure. Six seconds is long enough to hear the real answer on a fresh boot.
   const timer = setTimeout(() => ctl.abort(), 6000);
   try {
-    const t = await token();
-    const r = await fetch(BASE + "/chat/completions", {
+    const r = await apiFetch("/chat/completions", {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer " + t, "user-agent": USER_AGENT },
+      headers: { "content-type": "application/json" },
       // A catalogue id on the OpenAI route: the Anthropic-shaped id is only an alias for clients
       // that need one, and asking for it here answers 404 instead of telling us anything useful.
       body: JSON.stringify({ model: servedDefaultId() || "deepseek-v4.1-flash", max_tokens: 1, messages: [{ role: "user", content: "hi" }] }),
