@@ -65,6 +65,23 @@ fn open_external(url: &str) {
     let _ = cmd.spawn();
 }
 
+/// The person's home directory, on every platform: HOME on Linux and macOS,
+/// USERPROFILE on Windows (HOME is usually unset there, which would otherwise
+/// make the app miss the key the installer already minted).
+fn home_dir() -> Option<PathBuf> {
+    for key in ["HOME", "USERPROFILE"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.trim().is_empty() {
+                return Some(PathBuf::from(v));
+            }
+        }
+    }
+    match (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+        (Ok(d), Ok(p)) => Some(PathBuf::from(format!("{d}{p}"))),
+        _ => None,
+    }
+}
+
 fn load_token(data_dir: &std::path::Path) -> String {
     // The app's own key file wins: a key typed into the app must survive a
     // restart, and it must not be overwritten by the installer's session file.
@@ -80,8 +97,9 @@ fn load_token(data_dir: &std::path::Path) -> String {
             return t.trim().to_string();
         }
     }
-    let home = std::env::var("HOME").unwrap_or_default();
-    let path = PathBuf::from(home).join(".config/freein/session.json");
+    let path = home_dir()
+        .map(|h| h.join(".config/freein/session.json"))
+        .unwrap_or_default();
     if let Ok(text) = std::fs::read_to_string(path) {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
             if let Some(t) = v.get("token").and_then(|t| t.as_str()) {

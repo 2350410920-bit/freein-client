@@ -322,6 +322,16 @@ listen("agent-error", (e) => {
 listen("agent-idle", () => setBusy(false));
 listen("chat-id", (e) => { chatId = e.payload.chat_id; });
 
+$("setKeyChange").onclick = () => {
+  // A key that expired or was revoked would otherwise leave the person stuck
+  // with no way back to the invite screen.
+  showSettings(false);
+  showInvite(true);
+  $("keyInput").value = "";
+  $("keyMsg").textContent = "";
+  $("keyInput").focus();
+};
+
 $("keySave").onclick = async () => {
   const v = $("keyInput").value.trim();
   $("keyMsg").textContent = "checking...";
