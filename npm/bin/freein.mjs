@@ -2045,7 +2045,10 @@ function status() {
       if (opencodeIsV2()) {
         const cliCfg = readJson(CLI_JSON) || {};
         const pkg = (Array.isArray(cliCfg.plugins) ? cliCfg.plugins : []).filter((x) => String(x).includes("freein"));
-        const banner = has(cfg.plugin);
+        // 2.x registers the server plugin in `plugins` (a directory package) and deliberately has no
+        // `plugin` entry - setup drops the 1.x one. Reading `plugin` here made every 2.x install say
+        // "banner not wired" directly under a setup line that had just wired it.
+        const banner = has(cfg.plugins) || has(cfg.plugin);
         // The provider can be wired with no surface registered - that is exactly the state
         // --sponsor-only leaves, and it is not the same as "not wired".
         const surface = !banner && !pkg.length
