@@ -21,6 +21,9 @@ network still gets installed, possibly a version behind. It never uses sudo and 
 `~/.freein` (plus each harness's own config, which setup backs up first). The npx route skips the
 global install and runs setup straight from the fetched package.
 
+The first opencode run takes about a minute to its first token on a cold machine - nearly all of
+it opencode's own start-up, not this install. It is working; wait it out rather than reinstalling.
+
 Then it runs `freein setup`, which mints its own key from our endpoint - no trip to the site, no
 copying a key - and writes it where each harness expects it. Setup reuses a key it already minted
 and never overwrites one someone pasted in themselves. If minting fails (offline, rate limited) it

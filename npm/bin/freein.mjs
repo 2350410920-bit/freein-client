@@ -2788,7 +2788,9 @@ function readiness(surfaces) {
 async function serviceCheck() {
   if (!hasKey()) return { state: "no key" };
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 2000);
+  // A cold machine answers this in a few seconds: at 2s a healthy install printed a second line
+  // that read like a failure. Six seconds is long enough to hear the real answer on a fresh boot.
+  const timer = setTimeout(() => ctl.abort(), 6000);
   try {
     const t = await token();
     const r = await fetch(BASE + "/chat/completions", {
@@ -2819,7 +2821,7 @@ function readyRow(r, svc) {
     answers: [c.green("service answers"), ""],
     busy: [c.yellow("service busy right now"), "every model is refusing this second; nothing on this machine is wrong"],
     unreachable: [c.yellow("service unreachable"), "the request did not connect"],
-    slow: [c.yellow("service still checking"), "no answer within 2s"],
+    slow: [c.dim("service still starting"), "no answer within 6s yet - run freein status again in a moment"],
     http: [c.yellow("service answered HTTP " + svc.code), ""],
     "no key": [c.dim("service not checked"), "no key minted yet"],
   }[svc.state] || [c.dim("service not checked"), ""];
