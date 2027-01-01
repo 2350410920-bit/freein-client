@@ -1,0 +1,15 @@
+[package]
+name = "freein-adslot"
+version = "0.1.0"
+edition = "2021"
+description = "The freein desktop ad slot: a small GTK + WebKit helper, spawned by the app only when those libraries are present"
+
+[dependencies]
+gtk = "0.19"
+glib = "0.20"
+wry = "0.58"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

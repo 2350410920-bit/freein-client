@@ -1,0 +1,53 @@
+name: desktop-native
+
+# Builds the native egui desktop client and its optional ad helper. Linux only: this is the
+# platform the build has actually been run on. The Tauri tree on the `desktop` branch is the
+# fallback and keeps its own workflow.
+
+on:
+  push:
+    branches: [ desktop-native ]
+    paths:
+      - 'desktop-native/**'
+      - '.github/workflows/desktop-native.yml'
+  pull_request:
+    paths:
+      - 'desktop-native/**'
+      - '.github/workflows/desktop-native.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: System libraries for the window and the ad helper
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev libxcb1-dev pkg-config
+
+      - name: Build the app
+        working-directory: desktop-native/freein-desktop-native
+        run: cargo build --release --locked
+
+      - name: Build the ad helper
+        working-directory: desktop-native/freein-desktop-adslot
+        run: cargo build --release --locked
+
+      - name: What the app links (no GTK, no WebKit)
+        working-directory: desktop-native/freein-desktop-native
+        run: |
+          ldd target/release/freein-desktop | grep -iE 'webkit|gtk' && {
+            echo "::error::the app links GTK or WebKit; it is meant to be a native window only"; exit 1; } || echo "clean: no webkit, no gtk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freein-desktop-native-linux-x86_64
+          path: |
+            desktop-native/freein-desktop-native/target/release/freein-desktop
+            desktop-native/freein-desktop-adslot/target/release/freein-adslot
+          if-no-files-found: error
